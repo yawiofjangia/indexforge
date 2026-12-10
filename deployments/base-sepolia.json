@@ -1,0 +1,112 @@
+{
+  "network": "baseSepolia",
+  "chainId": 84532,
+  "deployer": "0xE3145a1c882F6c203C02376d9808f3862795046b",
+  "timestamp": "2026-12-10T07:11:40.730Z",
+  "indexId": 1,
+  "indexName": "FORGE-5",
+  "initialLevel": "999.999999999999999314",
+  "indexes": [
+    {
+      "id": 1,
+      "name": "FORGE-5",
+      "config": {
+        "symbols": [
+          "AAPL",
+          "MSFT",
+          "NVDA",
+          "AMZN",
+          "GOOGL"
+        ],
+        "weightsBps": [
+          3000,
+          2500,
+          2000,
+          1500,
+          1000
+        ],
+        "rebalanceInterval": 3600,
+        "driftThresholdBps": 300,
+        "baseLevel": "1000.00"
+      },
+      "initialLevel": "999.999999999999999314"
+    },
+    {
+      "id": 2,
+      "name": "FORGE-3",
+      "config": {
+        "symbols": [
+          "NVDA",
+          "MSFT",
+          "AAPL"
+        ],
+        "weightsBps": [
+          4000,
+          3500,
+          2500
+        ],
+        "rebalanceInterval": 86400,
+        "driftThresholdBps": 500,
+        "baseLevel": "500.00"
+      },
+      "initialLevel": "499.999999999999999747"
+    }
+  ],
+  "contracts": {
+    "MockPriceFeed": {
+      "address": "0x8DC746Ac4A835A54281Df24804350d559baA97b0",
+      "txHash": "0x423ebb379f4c7784299ee66fdbeede9168a19c7fc680adcb1c2cdd3eee788088",
+      "blockNumber": 69824115
+    },
+    "IndexRegistry": {
+      "address": "0x587007e86F3D8568919A0294233846FA55DC01eb",
+      "txHash": "0x7ffee2ebc6ec44452c0a46cefd7f62f253b7e48fc28937cd1ee17ba6c946ff2f",
+      "blockNumber": 69824119
+    },
+    "IndexCalculator": {
+      "address": "0xc13019455F15ce36ca22927527cc339Ca33caA95",
+      "txHash": "0x0e09c804a8978b8fc502942b0690d808c84b8b5546cd9b94360d8f05348b966b",
+      "blockNumber": 69824124
+    },
+    "RebalanceKeeper": {
+      "address": "0x23953f3ccbf08102192Edd5F3eD8e7A8CDf78509",
+      "txHash": "0x343905f7482b74312b6a8e4f9f96c8fdbc256693b0920754d1ac3782310cfa7a",
+      "blockNumber": 69824129
+    },
+    "IndexLevelConsumer": {
+      "address": "0x8E16212ceE775289BE9f1b6ED799D316a1F922B3",
+      "txHash": "0xfe0d0ef66d367223fa399c7bb3483acf7a38e4786653440b1bd9eebe66d61285",
+      "blockNumber": 69824160
+    }
+  },
+  "setupTransactions": {
+    "setKeeper": {
+      "txHash": "0x704759fd61dab29ff81cd4031bfed13f103ab1924a5c4ad8708e6901d58fe039",
+      "blockNumber": 69824133
+    },
+    "seedPrices": {
+      "txHash": "0x45271a1cfd79f054a0eaa033c68842d98218296bb0eb118eef66fa3e4dbb2463",
+      "blockNumber": 69824137
+    },
+    "createForge5": {
+      "txHash": "0x4d95d2ec2039c145a5e1c45c6892fbf6ea07ac26c9ac55c3df2bc4aaa74b43bb",
+      "blockNumber": 69824141
+    },
+    "initializeForge5": {
+      "txHash": "0x56b21da74bb41e794cb52c130a023b32295cade16d855b9d7c7c22b652f74648",
+      "blockNumber": 69824146
+    },
+    "createForge3": {
+      "txHash": "0x7c9e9e4bb756984048878b93adf19eddf1748b44eca1a52e71f296b21f4626ed",
+      "blockNumber": 69824150
+    },
+    "initializeForge3": {
+      "txHash": "0xcdcd73d3a1f79019f1f0da06147a4e397ed7e7b6b78c61e977196789f81c56af",
+      "blockNumber": 69824155
+    },
+    "initialCheckpoint": {
+      "txHash": "0x6e948461ad98c0364e37894bfec63c9aa0ed9db57c7154acc6b7ad363e4fdecd",
+      "blockNumber": 69824165
+    }
+  }
+}

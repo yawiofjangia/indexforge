@@ -48,6 +48,7 @@
         <div class="kpi-label">Rebalance Count</div>
         <div class="kpi-value" id="kpi-reb-count">--</div>
         <div class="kpi-sub">Next due: <span id="kpi-next-reb">--</span></div>
+        <div class="kpi-sub" id="kpi-last-reb-wrap" style="display:none;">Last rebalance: <span id="kpi-last-reb">--</span></div>
       </div>
       <div class="kpi-card">
         <div class="kpi-label">Keeper Status</div>
@@ -109,12 +110,13 @@
               <th>Trigger</th>
               <th class="num">Level Before</th>
               <th class="num">Level After</th>
+              <th class="num">Level continuity Δ</th>
               <th class="num">Divisor Change</th>
               <th class="num">Transaction</th>
             </tr>
           </thead>
           <tbody id="rebalances-body">
-            <tr><td colspan="6" class="mono">Loading rebalance events…</td></tr>
+            <tr><td colspan="7" class="mono">Loading rebalance events…</td></tr>
           </tbody>
         </table>
       </div>

@@ -51,6 +51,30 @@
     });
   }
 
+  function fmtContinuityDelta(diffWeiStr, levelBeforeStr, levelAfterStr) {
+    if (diffWeiStr !== undefined && diffWeiStr !== null && String(diffWeiStr).trim() !== "") {
+      try {
+        const w = BigInt(diffWeiStr);
+        const absW = w < 0n ? -w : w;
+        if (absW === 0n) {
+          return { text: "0.000000000000", title: "0 wei" };
+        }
+        const scale = 1000000000000000000n;
+        const intPart = absW / scale;
+        const fracFull = (absW % scale).toString().padStart(18, "0");
+        // Keep full precision down to the last non-zero digit (at least 12 decimals)
+        const trimmed = fracFull.replace(/0+$/, "");
+        const frac = trimmed.length < 12 ? fracFull.slice(0, 12) : trimmed;
+        return { text: `${intPart.toString()}.${frac}`, title: `${absW.toString()} wei` };
+      } catch (_) {
+        // fall through to float fallback
+      }
+    }
+    const diff = Math.abs(Number(levelAfterStr) - Number(levelBeforeStr));
+    if (!Number.isFinite(diff)) return { text: "--", title: "" };
+    return { text: diff.toFixed(12), title: "" };
+  }
+
   function fmtPriceAge(updatedAtSec) {
     if (!updatedAtSec) return { label: "--", stale: false };
     const nowSec = Math.floor(Date.now() / 1000);
@@ -210,6 +234,23 @@
     $("kpi-threshold").textContent = `${data.driftThresholdBps} bps`;
     $("kpi-reb-count").textContent = String(data.rebalanceCount);
     $("kpi-next-reb").textContent = fmtTime(data.nextRebalanceAt);
+
+    const lastRebWrap = $("kpi-last-reb-wrap");
+    const lastRebEl = $("kpi-last-reb");
+    if (lastRebWrap && lastRebEl) {
+      if (data.rebalanceCount > 0 && data.rebalances && data.rebalances.length > 0) {
+        const latest = data.rebalances[0];
+        const txPart = latest.txHash
+          ? `<a href="${cfg.explorerUrl}/tx/${latest.txHash}" target="_blank" rel="noreferrer">${latest.txHash.slice(0, 10)}…</a>`
+          : `<span style="color:var(--muted)">snapshot</span>`;
+        lastRebEl.innerHTML = `${fmtTime(latest.timestamp)} · ${latest.trigger} · ${txPart}`;
+        lastRebWrap.style.display = "";
+      } else {
+        lastRebWrap.style.display = "none";
+        lastRebEl.textContent = "--";
+      }
+    }
+
     $("kpi-keeper-status").textContent = data.upkeepNeeded ? "UPKEEP DUE" : "STANDING BY";
     $("kpi-keeper-status").style.color = data.upkeepNeeded ? "var(--warn)" : "var(--ok)";
     $("kpi-last-computed").textContent = fmtTime(data.lastComputedAt);
@@ -262,11 +303,13 @@
     // Rebalance history table
     if (!data.rebalances || data.rebalances.length === 0) {
       $("rebalances-body").innerHTML =
-        '<tr><td colspan="6" class="mono" style="color:var(--muted)">No on-chain rebalance events recorded yet.</td></tr>';
+        '<tr><td colspan="7" class="mono" style="color:var(--muted)">No on-chain rebalance events recorded yet.</td></tr>';
     } else {
       $("rebalances-body").innerHTML = data.rebalances
         .map((r) => {
           const pillCls = r.trigger === "DRIFT" ? "pill-drift" : "pill-schedule";
+          const delta = fmtContinuityDelta(r.diffWei, r.levelBefore, r.levelAfter);
+          const deltaTitle = delta.title ? ` title="${delta.title}"` : "";
           const txCell = r.txHash
             ? `<a class="mono" href="${cfg.explorerUrl}/tx/${r.txHash}" target="_blank" rel="noreferrer">${r.txHash.slice(0, 10)}…</a>`
             : `<span class="mono" style="color:var(--muted)">snapshot</span>`;
@@ -276,12 +319,33 @@
               <td><span class="pill ${pillCls}">${r.trigger}</span></td>
               <td class="num">${fmtFixed(r.levelBefore, 6)}</td>
               <td class="num">${fmtFixed(r.levelAfter, 6)}</td>
+              <td class="num"${deltaTitle}>${delta.text}</td>
               <td class="num">${fmtFixed(r.divisorBefore, 6)} → ${fmtFixed(r.divisorAfter, 6)}</td>
               <td class="num">${txCell}</td>
             </tr>
           `;
         })
         .join("");
+    }
+  }
+
+  async function queryLogsSafe(contract, filter, fromBlock, provider) {
+    try {
+      return await contract.queryFilter(filter, fromBlock, "latest");
+    } catch (_) {
+      // Public RPCs may cap eth_getLogs block range; retry in bounded chunks up to head
+      const latest = await provider.getBlockNumber();
+      const start = Math.max(0, fromBlock);
+      const step = 9000;
+      const out = [];
+      // Cap at most 10 chunks (90,000 blocks) to avoid rate-limiting
+      const effectiveStart = Math.max(start, latest - step * 10);
+      for (let b = effectiveStart; b <= latest; b += step) {
+        const to = Math.min(latest, b + step - 1);
+        const chunk = await contract.queryFilter(filter, b, to);
+        for (const ev of chunk) out.push(ev);
+      }
+      return out;
     }
   }
 
@@ -324,19 +388,25 @@
     let rebalances = [];
     try {
       const filter = keeper.filters.Rebalanced(id);
-      const logs = await keeper.queryFilter(filter, fromBlock, "latest");
+      const logs = await queryLogsSafe(keeper, filter, fromBlock, provider);
       rebalances = logs
         .slice()
         .reverse()
-        .map((ev) => ({
-          timestamp: Number(ev.args.timestamp),
-          trigger: Number(ev.args.trigger) === 0 ? "SCHEDULE" : "DRIFT",
-          levelBefore: window.ethers.formatUnits(ev.args.levelBefore, 18),
-          levelAfter: window.ethers.formatUnits(ev.args.levelAfter, 18),
-          divisorBefore: window.ethers.formatUnits(ev.args.divisorBefore, 18),
-          divisorAfter: window.ethers.formatUnits(ev.args.divisorAfter, 18),
-          txHash: ev.transactionHash
-        }));
+        .map((ev) => {
+          const lb = ev.args.levelBefore;
+          const la = ev.args.levelAfter;
+          const diffWei = la >= lb ? la - lb : lb - la;
+          return {
+            timestamp: Number(ev.args.timestamp),
+            trigger: Number(ev.args.trigger) === 0 ? "SCHEDULE" : "DRIFT",
+            levelBefore: window.ethers.formatUnits(lb, 18),
+            levelAfter: window.ethers.formatUnits(la, 18),
+            diffWei: diffWei.toString(),
+            divisorBefore: window.ethers.formatUnits(ev.args.divisorBefore, 18),
+            divisorAfter: window.ethers.formatUnits(ev.args.divisorAfter, 18),
+            txHash: ev.transactionHash
+          };
+        });
     } catch (_) {
       // Event query optional if RPC prunes logs
     }
@@ -344,7 +414,12 @@
     let levelHistory = [];
     try {
       const lcFilter = calc.filters.LevelComputed(id);
-      const lcLogs = await calc.queryFilter(lcFilter, fromBlock, "latest");
+      const lcLogs = await queryLogsSafe(calc, lcFilter, fromBlock, provider);
+      lcLogs.sort((a, b) =>
+        a.blockNumber !== b.blockNumber
+          ? a.blockNumber - b.blockNumber
+          : (a.index || 0) - (b.index || 0)
+      );
       levelHistory = lcLogs.slice(-50).map((ev) => ({
         timestamp: Number(ev.args.timestamp),
         level: Number(window.ethers.formatUnits(ev.args.level, 18))
@@ -365,10 +440,11 @@
         if (countNum > 0) {
           let txHash = null;
           try {
-            const cpLogs = await consumer.queryFilter(
+            const cpLogs = await queryLogsSafe(
+              consumer,
               consumer.filters.CheckpointRecorded(id),
               fromBlock,
-              "latest"
+              provider
             );
             if (cpLogs.length > 0) {
               txHash = cpLogs[cpLogs.length - 1].transactionHash;
