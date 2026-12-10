@@ -377,6 +377,40 @@ describe("IndexForge", function () {
       expect(absDiff(state.lastLevel, WAD("1050")) <= 10n ** 12n).to.equal(true);
       expect(state.lastComputedAt).to.equal(BigInt(block!.timestamp));
     });
+
+    it("reverts on second setKeeper call with KeeperAlreadySet", async function () {
+      const { calculator, bob } = await deployFixture();
+      // deployFixture already wired keeper once
+      let reverted = false;
+      try {
+        await calculator.setKeeper(bob.address);
+      } catch (e: any) {
+        reverted = String(e.message).includes("KeeperAlreadySet");
+      }
+      expect(reverted).to.equal(true);
+    });
+
+    it("restricts setKeeper to owner even before keeper is set", async function () {
+      const [, alice, bob] = await ethers.getSigners();
+      const FeedFactory = await ethers.getContractFactory("MockPriceFeed");
+      const feed = await FeedFactory.deploy();
+      const RegistryFactory = await ethers.getContractFactory("IndexRegistry");
+      const registry = await RegistryFactory.deploy();
+      const CalcFactory = await ethers.getContractFactory("IndexCalculator");
+      const calculator = await CalcFactory.deploy(
+        await registry.getAddress(),
+        await feed.getAddress()
+      );
+
+      const calcAlice = calculator.connect(alice) as typeof calculator;
+      let reverted = false;
+      try {
+        await calcAlice.setKeeper(bob.address);
+      } catch (e: any) {
+        reverted = String(e.message).includes("NotOwner");
+      }
+      expect(reverted).to.equal(true);
+    });
   });
 
   describe("RebalanceKeeper", function () {
@@ -551,6 +585,106 @@ describe("IndexForge", function () {
       const finalState = await calculator.getIndexState(indexId);
       expect(finalState.lastLevel > postRebLevel).to.equal(true);
       expect(await keeper.rebalanceCount(indexId)).to.equal(1n);
+    });
+  });
+
+  describe("IndexLevelConsumer & Multi-Index Isolation", function () {
+    it("checkpoint records live level equal to calculator.computeLevel at that block", async function () {
+      const { calculator, indexId, alice } = await deploySeededForge5();
+      const ConsumerFactory = await ethers.getContractFactory("IndexLevelConsumer");
+      const consumer = await ConsumerFactory.deploy(await calculator.getAddress());
+      await consumer.waitForDeployment();
+
+      const expectedLevel = await calculator.computeLevel(indexId);
+      const expectedDrift = await calculator.driftBps(indexId);
+
+      const consumerAlice = consumer.connect(alice) as typeof consumer;
+      const tx = await consumerAlice.checkpoint(indexId);
+      const receipt = await tx.wait();
+      const block = await ethers.provider.getBlock(receipt!.blockNumber);
+
+      const cp = await consumer.latestCheckpoint(indexId);
+      expect(cp.level).to.equal(expectedLevel);
+      expect(cp.driftBps).to.equal(expectedDrift);
+      expect(cp.timestamp).to.equal(BigInt(block!.timestamp));
+      expect(cp.caller).to.equal(alice.address);
+      expect(await consumer.checkpointCount(indexId)).to.equal(1n);
+
+      const parsed = receipt!.logs
+        .map((l) => {
+          try {
+            return consumer.interface.parseLog(l);
+          } catch {
+            return null;
+          }
+        })
+        .find((e) => e && e.name === "CheckpointRecorded");
+
+      expect(parsed).to.not.equal(undefined);
+      expect(parsed!.args.indexId).to.equal(indexId);
+      expect(parsed!.args.checkpointNumber).to.equal(1n);
+      expect(parsed!.args.level).to.equal(expectedLevel);
+    });
+
+    it("checkpoint after a price move reflects the updated level and drift", async function () {
+      const { feed, calculator, indexId, bob } = await deploySeededForge5();
+      const ConsumerFactory = await ethers.getContractFactory("IndexLevelConsumer");
+      const consumer = await ConsumerFactory.deploy(await calculator.getAddress());
+      await consumer.waitForDeployment();
+
+      await consumer.checkpoint(indexId);
+      const cp1 = await consumer.latestCheckpoint(indexId);
+
+      await feed.setPrice(SYM("NVDA"), P8("210.24"));
+      const liveLevelAfter = await calculator.computeLevel(indexId);
+      const liveDriftAfter = await calculator.driftBps(indexId);
+
+      const consumerBob = consumer.connect(bob) as typeof consumer;
+      await consumerBob.checkpoint(indexId);
+      const cp2 = await consumer.latestCheckpoint(indexId);
+
+      expect(cp2.level).to.equal(liveLevelAfter);
+      expect(cp2.level).to.not.equal(cp1.level);
+      expect(cp2.driftBps).to.equal(liveDriftAfter);
+      expect(cp2.caller).to.equal(bob.address);
+      expect(await consumer.checkpointCount(indexId)).to.equal(2n);
+    });
+
+    it("two-index isolation: rebalancing FORGE-5 leaves FORGE-3 level, weights, divisor, and rebalanceCount untouched", async function () {
+      const { feed, registry, calculator, keeper, indexId: forge5Id } = await deploySeededForge5();
+
+      // Create & initialize FORGE-3: NVDA/MSFT/AAPL, 4000/3500/2500 bps, 86400s, 500 bps, baseLevel 500
+      const forge3Symbols = [SYM("NVDA"), SYM("MSFT"), SYM("AAPL")];
+      const forge3Weights = [4000, 3500, 2500];
+      await registry.createIndex("FORGE-3", forge3Symbols, forge3Weights, 86400, 500, WAD("500"));
+      const forge3Id = 2n;
+      await calculator.initialize(forge3Id);
+
+      // Price move triggers FORGE-5 drift breach (>= 300 bps)
+      await feed.setPrices([SYM("NVDA"), SYM("MSFT")], [P8("210.24"), P8("363.89")]);
+
+      // Snapshot FORGE-3 state immediately BEFORE FORGE-5 rebalance
+      const f3LevelBefore = await calculator.computeLevel(forge3Id);
+      const f3WeightsBefore = (await calculator.currentWeights(forge3Id)).map(Number);
+      const f3StateBefore = await calculator.getIndexState(forge3Id);
+
+      // Rebalance FORGE-5
+      const checkData5 = ethers.AbiCoder.defaultAbiCoder().encode(["uint256"], [forge5Id]);
+      const [needed5, performData5] = await keeper.checkUpkeep(checkData5);
+      expect(needed5).to.equal(true);
+      await keeper.performUpkeep(performData5);
+
+      // Verify FORGE-3 is completely untouched by FORGE-5's rebalance
+      const f3LevelAfter = await calculator.computeLevel(forge3Id);
+      const f3WeightsAfter = (await calculator.currentWeights(forge3Id)).map(Number);
+      const f3StateAfter = await calculator.getIndexState(forge3Id);
+
+      expect(f3LevelAfter).to.equal(f3LevelBefore);
+      expect(f3WeightsAfter).to.deep.equal(f3WeightsBefore);
+      expect(f3StateAfter.divisor).to.equal(f3StateBefore.divisor);
+      expect(f3StateAfter.shares).to.deep.equal(f3StateBefore.shares);
+      expect(await keeper.rebalanceCount(forge3Id)).to.equal(0n);
+      expect(await keeper.rebalanceCount(forge5Id)).to.equal(1n);
     });
   });
 });

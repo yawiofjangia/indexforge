@@ -1,6 +1,7 @@
 import fs from "fs";
 import { HardhatUserConfig } from "hardhat/config";
 import "@nomicfoundation/hardhat-ethers";
+import "@nomicfoundation/hardhat-verify";
 
 function resolveDeployerAccounts(): string[] {
   if (process.env.DEPLOYER_PRIVATE_KEY) {
@@ -39,6 +40,9 @@ const config: HardhatUserConfig = {
       chainId: 84532,
       accounts: resolveDeployerAccounts(),
     },
+  },
+  sourcify: {
+    enabled: true,
   },
   paths: {
     sources: "./contracts",

@@ -2,6 +2,7 @@
 pragma solidity ^0.8.24;
 
 import {IPriceFeed} from "./IPriceFeed.sol";
+import {IIndexCalculator} from "./IIndexCalculator.sol";
 import {IndexRegistry} from "./IndexRegistry.sol";
 
 /**
@@ -39,7 +40,7 @@ import {IndexRegistry} from "./IndexRegistry.sol";
  *        This mirrors standard S&P/DJIA divisor adjustment: weights snap back to target
  *        while the index level remains continuous across the rebalance event.
  */
-contract IndexCalculator {
+contract IndexCalculator is IIndexCalculator {
     uint256 public constant WAD = 1e18;
     uint256 public constant PRICE_SCALE = 1e8;
     uint256 public constant BPS_DENOM = 10_000;
@@ -67,10 +68,10 @@ contract IndexCalculator {
         uint256 divisor,
         uint256 timestamp
     );
-    event LevelComputed(uint256 indexed indexId, uint256 level, uint256 timestamp);
 
     error NotOwner();
     error NotKeeper();
+    error KeeperAlreadySet();
     error ZeroAddress();
     error AlreadyInitialized(uint256 indexId);
     error NotInitialized(uint256 indexId);
@@ -101,11 +102,14 @@ contract IndexCalculator {
     }
 
     /**
-     * @notice Authorizes the RebalanceKeeper contract to apply divisor-adjusted rebalances.
-     * @dev Owner-only wiring step executed at deployment. Moves no value.
+     * @notice Permanently authorizes the RebalanceKeeper contract to apply divisor-adjusted rebalances.
+     * @dev Owner-only one-time wiring executed at deployment. Reverts with KeeperAlreadySet once
+     *      configured so the keeper can never be swapped — the rebalance rule enforcer is immutable.
+     *      Moves no value.
      * @param newKeeper Address of the RebalanceKeeper contract.
      */
     function setKeeper(address newKeeper) external onlyOwner {
+        if (keeper != address(0)) revert KeeperAlreadySet();
         if (newKeeper == address(0)) revert ZeroAddress();
         keeper = newKeeper;
         emit KeeperSet(newKeeper);
@@ -154,7 +158,7 @@ contract IndexCalculator {
      * @param indexId 1-based index identifier.
      * @return level Current index level (18-decimal fixed point).
      */
-    function computeLevel(uint256 indexId) public view returns (uint256 level) {
+    function computeLevel(uint256 indexId) public view override returns (uint256 level) {
         IndexState storage st = _states[indexId];
         if (!st.initialized) revert NotInitialized(indexId);
 
@@ -170,7 +174,7 @@ contract IndexCalculator {
      * @param indexId 1-based index identifier.
      * @return weightsBps Array of current weights in basis points.
      */
-    function currentWeights(uint256 indexId) public view returns (uint16[] memory weightsBps) {
+    function currentWeights(uint256 indexId) public view override returns (uint16[] memory weightsBps) {
         IndexState storage st = _states[indexId];
         if (!st.initialized) revert NotInitialized(indexId);
 
@@ -199,7 +203,7 @@ contract IndexCalculator {
      * @param indexId 1-based index identifier.
      * @return maxDriftBps Largest constituent weight deviation in basis points.
      */
-    function driftBps(uint256 indexId) external view returns (uint16 maxDriftBps) {
+    function driftBps(uint256 indexId) external view override returns (uint16 maxDriftBps) {
         IndexRegistry.IndexConfig memory cfg = registry.getIndex(indexId);
         uint16[] memory cur = currentWeights(indexId);
         uint256 n = cur.length;
@@ -295,6 +299,7 @@ contract IndexCalculator {
     function getIndexState(uint256 indexId)
         external
         view
+        override
         returns (
             uint256[] memory shares,
             uint256 divisor,
@@ -319,7 +324,7 @@ contract IndexCalculator {
      * @notice Returns whether an index has been initialized.
      * @param indexId 1-based index identifier.
      */
-    function isInitialized(uint256 indexId) external view returns (bool) {
+    function isInitialized(uint256 indexId) external view override returns (bool) {
         return _states[indexId].initialized;
     }
 
@@ -327,7 +332,7 @@ contract IndexCalculator {
      * @notice Returns the Unix timestamp when an index was initialized (0 if uninitialized).
      * @param indexId 1-based index identifier.
      */
-    function initializedAt(uint256 indexId) external view returns (uint256) {
+    function initializedAt(uint256 indexId) external view override returns (uint256) {
         return uint256(_states[indexId].initializedAt);
     }
 

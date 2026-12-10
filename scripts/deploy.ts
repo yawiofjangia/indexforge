@@ -12,6 +12,12 @@ const SEED_CONSTITUENTS = [
   { symbol: "GOOGL", price: "166.80", weightBps: 1000 },
 ];
 
+const FORGE3_CONSTITUENTS = [
+  { symbol: "NVDA", weightBps: 4000 },
+  { symbol: "MSFT", weightBps: 3500 },
+  { symbol: "AAPL", weightBps: 2500 },
+];
+
 async function main() {
   const [deployer] = await ethers.getSigners();
   if (!deployer) {
@@ -52,44 +58,100 @@ async function main() {
   const keeperReceipt = await keeper.deploymentTransaction()!.wait();
   const keeperAddr = await keeper.getAddress();
 
-  // 5. Wire keeper on calculator
+  // 5. Wire keeper once on calculator (immutable after first call)
   const setKeeperTx = await calculator.setKeeper(keeperAddr);
   const setKeeperReceipt = await setKeeperTx.wait();
 
   // 6. Seed initial mock prices (8 decimals)
-  const symbolsB32 = SEED_CONSTITUENTS.map((c) => ethers.encodeBytes32String(c.symbol));
+  const forge5Symbols = SEED_CONSTITUENTS.map((c) => c.symbol);
+  const forge5SymbolsB32 = forge5Symbols.map((s) => ethers.encodeBytes32String(s));
   const prices8 = SEED_CONSTITUENTS.map((c) => ethers.parseUnits(c.price, 8));
-  const weightsBps = SEED_CONSTITUENTS.map((c) => c.weightBps);
+  const forge5WeightsBps = SEED_CONSTITUENTS.map((c) => c.weightBps);
 
-  const seedTx = await feed.setPrices(symbolsB32, prices8);
+  const seedTx = await feed.setPrices(forge5SymbolsB32, prices8);
   const seedReceipt = await seedTx.wait();
 
-  // 7. Create FORGE-5 demo index
-  const createTx = await registry.createIndex(
+  // 7. Create & initialize FORGE-5
+  const createForge5Tx = await registry.createIndex(
     "FORGE-5",
-    symbolsB32,
-    weightsBps,
+    forge5SymbolsB32,
+    forge5WeightsBps,
     3600, // 1 hour rebalance interval
     300, // 3.00% drift threshold
     ethers.parseUnits("1000", 18) // baseLevel 1000.00 (18-dec)
   );
-  const createReceipt = await createTx.wait();
-  const indexId = Number(await registry.indexCount());
+  const createForge5Receipt = await createForge5Tx.wait();
+  const forge5Id = Number(await registry.indexCount());
 
-  // 8. Initialize FORGE-5
-  const initTx = await calculator.initialize(indexId);
-  const initReceipt = await initTx.wait();
+  const initForge5Tx = await calculator.initialize(forge5Id);
+  const initForge5Receipt = await initForge5Tx.wait();
+  const forge5InitialLevel = await calculator.computeLevel(forge5Id);
 
-  const initialLevel = await calculator.computeLevel(indexId);
+  // 8. Create & initialize FORGE-3 (proves multi-index registry generality)
+  const forge3Symbols = FORGE3_CONSTITUENTS.map((c) => c.symbol);
+  const forge3SymbolsB32 = forge3Symbols.map((s) => ethers.encodeBytes32String(s));
+  const forge3WeightsBps = FORGE3_CONSTITUENTS.map((c) => c.weightBps);
+
+  const createForge3Tx = await registry.createIndex(
+    "FORGE-3",
+    forge3SymbolsB32,
+    forge3WeightsBps,
+    86400, // 24 hour rebalance interval
+    500, // 5.00% drift threshold
+    ethers.parseUnits("500", 18) // baseLevel 500.00 (18-dec)
+  );
+  const createForge3Receipt = await createForge3Tx.wait();
+  const forge3Id = Number(await registry.indexCount());
+
+  const initForge3Tx = await calculator.initialize(forge3Id);
+  const initForge3Receipt = await initForge3Tx.wait();
+  const forge3InitialLevel = await calculator.computeLevel(forge3Id);
+
+  // 9. Deploy IndexLevelConsumer example and record initial FORGE-5 checkpoint
+  const ConsumerFactory = await ethers.getContractFactory("IndexLevelConsumer");
+  const consumer = await ConsumerFactory.deploy(calcAddr);
+  const consumerReceipt = await consumer.deploymentTransaction()!.wait();
+  const consumerAddr = await consumer.getAddress();
+
+  const checkpointTx = await consumer.checkpoint(forge5Id);
+  const checkpointReceipt = await checkpointTx.wait();
+
+  const indexes = [
+    {
+      id: forge5Id,
+      name: "FORGE-5",
+      config: {
+        symbols: forge5Symbols,
+        weightsBps: forge5WeightsBps,
+        rebalanceInterval: 3600,
+        driftThresholdBps: 300,
+        baseLevel: "1000.00",
+      },
+      initialLevel: ethers.formatUnits(forge5InitialLevel, 18),
+    },
+    {
+      id: forge3Id,
+      name: "FORGE-3",
+      config: {
+        symbols: forge3Symbols,
+        weightsBps: forge3WeightsBps,
+        rebalanceInterval: 86400,
+        driftThresholdBps: 500,
+        baseLevel: "500.00",
+      },
+      initialLevel: ethers.formatUnits(forge3InitialLevel, 18),
+    },
+  ];
 
   const deploymentRecord = {
     network: network.name,
     chainId: Number(net.chainId),
     deployer: deployer.address,
     timestamp: new Date().toISOString(),
-    indexId,
+    indexId: forge5Id,
     indexName: "FORGE-5",
-    initialLevel: ethers.formatUnits(initialLevel, 18),
+    initialLevel: ethers.formatUnits(forge5InitialLevel, 18),
+    indexes,
     contracts: {
       MockPriceFeed: {
         address: feedAddr,
@@ -111,12 +173,35 @@ async function main() {
         txHash: keeperReceipt!.hash,
         blockNumber: keeperReceipt!.blockNumber,
       },
+      IndexLevelConsumer: {
+        address: consumerAddr,
+        txHash: consumerReceipt!.hash,
+        blockNumber: consumerReceipt!.blockNumber,
+      },
     },
     setupTransactions: {
       setKeeper: { txHash: setKeeperReceipt!.hash, blockNumber: setKeeperReceipt!.blockNumber },
       seedPrices: { txHash: seedReceipt!.hash, blockNumber: seedReceipt!.blockNumber },
-      createIndex: { txHash: createReceipt!.hash, blockNumber: createReceipt!.blockNumber },
-      initializeIndex: { txHash: initReceipt!.hash, blockNumber: initReceipt!.blockNumber },
+      createForge5: {
+        txHash: createForge5Receipt!.hash,
+        blockNumber: createForge5Receipt!.blockNumber,
+      },
+      initializeForge5: {
+        txHash: initForge5Receipt!.hash,
+        blockNumber: initForge5Receipt!.blockNumber,
+      },
+      createForge3: {
+        txHash: createForge3Receipt!.hash,
+        blockNumber: createForge3Receipt!.blockNumber,
+      },
+      initializeForge3: {
+        txHash: initForge3Receipt!.hash,
+        blockNumber: initForge3Receipt!.blockNumber,
+      },
+      initialCheckpoint: {
+        txHash: checkpointReceipt!.hash,
+        blockNumber: checkpointReceipt!.blockNumber,
+      },
     },
   };
 
@@ -137,43 +222,54 @@ async function main() {
     IndexRegistry: { address: registryAddr, block: registryReceipt!.blockNumber },
     IndexCalculator: { address: calcAddr, block: calcReceipt!.blockNumber },
     RebalanceKeeper: { address: keeperAddr, block: keeperReceipt!.blockNumber },
+    IndexLevelConsumer: { address: consumerAddr, block: consumerReceipt!.blockNumber },
   });
 
-  console.log(`FORGE-5 indexId: ${indexId}`);
-  console.log(`Initial Level:   ${ethers.formatUnits(initialLevel, 18)}`);
-  console.log(`Saved manifest:  ${outFile}`);
+  console.log(`FORGE-5 (indexId=${forge5Id}) Initial Level: ${ethers.formatUnits(forge5InitialLevel, 18)}`);
+  console.log(`FORGE-3 (indexId=${forge3Id}) Initial Level: ${ethers.formatUnits(forge3InitialLevel, 18)}`);
+  console.log(`Initial consumer checkpoint tx: ${checkpointReceipt!.hash}`);
+  console.log(`Saved manifest: ${outFile}`);
 
   if (isSepolia) {
     console.log("\nBasescan Links:");
-    console.log(`  MockPriceFeed:   ${EXPLORER}/address/${feedAddr}`);
-    console.log(`  IndexRegistry:   ${EXPLORER}/address/${registryAddr}`);
-    console.log(`  IndexCalculator: ${EXPLORER}/address/${calcAddr}`);
-    console.log(`  RebalanceKeeper: ${EXPLORER}/address/${keeperAddr}`);
-    console.log(`  createIndex tx:  ${EXPLORER}/tx/${createReceipt!.hash}`);
-    console.log(`  initialize tx:   ${EXPLORER}/tx/${initReceipt!.hash}`);
+    console.log(`  MockPriceFeed:      ${EXPLORER}/address/${feedAddr}`);
+    console.log(`  IndexRegistry:      ${EXPLORER}/address/${registryAddr}`);
+    console.log(`  IndexCalculator:    ${EXPLORER}/address/${calcAddr}`);
+    console.log(`  RebalanceKeeper:    ${EXPLORER}/address/${keeperAddr}`);
+    console.log(`  IndexLevelConsumer: ${EXPLORER}/address/${consumerAddr}`);
+    console.log(`  create FORGE-5 tx:  ${EXPLORER}/tx/${createForge5Receipt!.hash}`);
+    console.log(`  create FORGE-3 tx:  ${EXPLORER}/tx/${createForge3Receipt!.hash}`);
+    console.log(`  checkpoint tx:      ${EXPLORER}/tx/${checkpointReceipt!.hash}`);
   }
   console.log("");
 }
 
 function updateDashboardConfig(record: {
   indexId: number;
+  indexes: Array<{ id: number; name: string }>;
   contracts: {
     MockPriceFeed: { address: string; blockNumber: number };
     IndexRegistry: { address: string; blockNumber: number };
     IndexCalculator: { address: string; blockNumber: number };
     RebalanceKeeper: { address: string; blockNumber: number };
+    IndexLevelConsumer: { address: string; blockNumber: number };
   };
 }) {
   const cfgPath = path.resolve(__dirname, "..", "docs", "config.js");
   if (!fs.existsSync(cfgPath)) return;
   let content = fs.readFileSync(cfgPath, "utf8");
+  const indexesLiteral = JSON.stringify(
+    record.indexes.map((x) => ({ id: x.id, name: x.name }))
+  );
   const replacements: Array<[RegExp, string]> = [
     [/priceFeed:\s*"[^"]*"/, `priceFeed: "${record.contracts.MockPriceFeed.address}"`],
     [/registry:\s*"[^"]*"/, `registry: "${record.contracts.IndexRegistry.address}"`],
     [/calculator:\s*"[^"]*"/, `calculator: "${record.contracts.IndexCalculator.address}"`],
     [/keeper:\s*"[^"]*"/, `keeper: "${record.contracts.RebalanceKeeper.address}"`],
-    [/deployBlock:\s*\d+/, `deployBlock: ${record.contracts.RebalanceKeeper.blockNumber}`],
+    [/consumer:\s*"[^"]*"/, `consumer: "${record.contracts.IndexLevelConsumer.address}"`],
+    [/deployBlock:\s*\d+/, `deployBlock: ${record.contracts.IndexCalculator.blockNumber}`],
     [/indexId:\s*\d+/, `indexId: ${record.indexId}`],
+    [/indexes:\s*\[[^\]]*\]/, `indexes: ${indexesLiteral}`],
   ];
   for (const [re, rep] of replacements) {
     content = content.replace(re, rep);
