@@ -1,0 +1,14 @@
+node_modules/
+artifacts/
+cache/
+typechain-types/
+.env
+.env.*
+deployments/*.local.json
+*key*.json
+*.pem
+
+# Internal build/contest notes not for public repo
+CRITERIA.md
+CURSOR-BRIEF.md
+cursor-build-*.log
