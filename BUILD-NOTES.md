@@ -108,3 +108,32 @@ All code, testing, and compliance requirements in `CRITERIA.md` are satisfied lo
 - Live Base Sepolia deployment (awaiting funded testnet wallet).
 - Pushing to GitHub and enabling GitHub Pages.
 - Recording the public Loom demo video, posting on X tagging `@buildonbase`, and submitting the official form (`https://forms.gle/VRVdzrCpBsSBXHNQA`) before **Dec 12, 2026 23:59 UTC**.
+
+## 8. Polish Pass 2 Changes & Verification (Post-Deployment Fixes)
+
+### Root Causes & Fixes Implemented
+1. **OOG root cause & 130% gas-buffer fix (`scripts/demo.ts`, `scripts/deploy.ts`):**
+   - **Root cause:** After the live Base Sepolia `performUpkeep` rebalance succeeded (`FORGE-5` DRIFT rebalance, `512 wei` continuity diff, `rebalanceCount = 1`), the post-rebalance `calculator.poke(1)` transaction ran out of gas (`gasLimit == gasUsed == 114081`) because the public Base Sepolia RPC slightly underestimated gas on the state-write + event emission.
+   - **Fix:** Added a `sendBuffered(estimateFn, sendFn)` helper that estimates gas via `contract.method.estimateGas(...)`, multiplies by **130%** (`(est * 130n + 99n) / 100n`), and passes it as `gasLimit`. Applied to every state-changing call in both `scripts/demo.ts` and `scripts/deploy.ts` (`setPrices`, `createIndex`, `initialize`, `setKeeper`, `checkpoint`, `poke`, `performUpkeep`).
+   - **Resilience:** Wrapped both `poke` calls and `IndexLevelConsumer.checkpoint` in `sendResilient` (retries once with a fresh gas estimate; if still failing, logs `[WARN]` with tx hash and continues to the `FORGE-3` isolation proof and final summary instead of crashing). Core rebalance steps remain hard-fail.
+2. **Idempotent demo design (`scripts/demo.ts`):**
+   - Added an idempotent prologue (both `--local` and `baseSepolia`): resets mock prices to the seed set (`AAPL 232.50`, `MSFT 428.10`, `NVDA 131.40`, `AMZN 197.20`, `GOOGL 166.80`), pokes `FORGE-5`, and prints `[Baseline Restored]` level/divisor/weights/drift (noting when re-running after a prior rebalance with `divisor != 1.000000`).
+   - Added `previewMaxDriftBps` against current on-chain shares so if the primary move (`NVDA $210.24`, `MSFT $363.89`) would not breach `driftThresholdBps` on a repeat run, it automatically selects an alternate move (`NVDA $85.41`, `MSFT $556.53`) so every re-run triggers a real drift rebalance and asserts continuity (`<= 1e12 wei`), restored drift (`<= 2 bps`), and `FORGE-3` isolation.
+   - Added a copy-pasteable `BUILD-STATUS.md` summary block listing every tx hash + Basescan link and one-line `[PASS]`/`[FAIL]` per invariant.
+3. **Sourcify API v2 direct migration (`scripts/verify-sourcify.ts`):**
+   - Replaced the `hardhat-verify` Sourcify v1 invocation (which failed after Sourcify removed API v1) with a direct, keyless Node `fetch` client targeting `POST https://sourcify.dev/server/v2/verify/{chainId}/{address}` with `{ stdJsonInput, compilerVersion, contractIdentifier }` and a descriptive `User-Agent` header.
+   - Resolves the exact build-info per contract via `.dbg.json` (with fallback scan of `artifacts/build-info/*.json`), polls `GET /server/v2/verify/{verificationId}` up to 120s per contract, treats `409` / `already_verified` as success, and prints match status, Sourcify repo URL (`full_match`/`partial_match`), and Basescan link.
+4. **Dashboard continuity evidence (`docs/index.html`, `docs/app.js`, `docs/config.js`):**
+   - Added a **Level continuity Δ** column to the On-Chain Rebalance History table displaying `|levelAfter - levelBefore|` in exact index points (e.g. `0.000000000000000512`, `title="512 wei"`).
+   - Added a **Last rebalance** KPI sub-line (timestamp + trigger + Basescan tx link) when `rebalanceCount > 0` (hidden when `0`).
+   - Verified `LevelComputed` event filter captures `initialize()`, `rebalance()`, and `poke()` emissions from `deployBlock`, added chronological sorting and `queryLogsSafe` chunked-range fallback for public RPC log limits.
+   - Refreshed `docs/config.js` snapshot timestamps while preserving all deployed Base Sepolia contract addresses and `deployBlock: 69824124`.
+5. **Docs populated with real addresses & URLs (`README.md`, `DEMO-SCRIPT.md`):**
+   - Filled all 5 deployed Base Sepolia addresses with Basescan links, added the Live Demo Evidence mini-table (with `Rebalance tx: see BUILD-STATUS.md`), and set the real GitHub Pages (`https://yawiofjangia.github.io/indexforge/`) and repo (`https://github.com/yawiofjangia/indexforge`) URLs across `README.md` and `DEMO-SCRIPT.md` (X post draft updated to 272 weighted chars with `t.co`, ≤ 280).
+
+### Pass-2 Verification Results
+- **`npm run compile`:** PASS (clean, no contract changes; addresses unchanged).
+- **`npm test`:** PASS — **29 / 29 passing**.
+- **`npm run demo:local` (back-to-back x2):** PASS on both consecutive runs (diff `512 wei`, post-rebalance drift `1 bps`, `FORGE-3` isolation PASS, copy-paste summary printed).
+- **Dashboard (`docs/`):** `node --check docs/app.js docs/config.js` clean; local HTTP serve returned HTTP 200 for all assets; Node VM render check confirmed `0.000000000000000512` (`512 wei`) continuity delta and `Last rebalance` KPI visibility for `FORGE-5` (hidden for `FORGE-3`).
+- **Compliance grep:** Clean — zero hits outside Solidity `returns (` / NatSpec and negated compliance disclaimers.

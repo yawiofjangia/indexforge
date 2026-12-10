@@ -8,10 +8,10 @@ Target length: **1:50 – 1:55** (under 2 minutes). Tone: plain, factual, techni
 
 Open these 4 tabs in order so transitions are instant:
 
-1. **Tab 1 — Static Dashboard:** `<DASHBOARD_URL>` (defaulting to `#1 FORGE-5`, live on Base Sepolia)
-2. **Tab 2 — Basescan Rebalance Tx:** `https://sepolia.basescan.org/tx/<REBALANCE_TX_HASH>` (event logs tab expanded showing `Rebalanced`)
-3. **Tab 3 — GitHub README (Architecture & Composability):** `<REPO_URL>#why-this-is-a-primitive-composability`
-4. **Tab 4 — Verified Source on Sourcify:** `https://sourcify.dev/#/lookup/<INDEX_CALCULATOR_ADDRESS>`
+1. **Tab 1 — Static Dashboard:** `https://yawiofjangia.github.io/indexforge/` (defaulting to `#1 FORGE-5`, live on Base Sepolia)
+2. **Tab 2 — Basescan Rebalance Tx:** `https://sepolia.basescan.org/tx/<REBALANCE_TX_HASH>` (event logs tab expanded showing `Rebalanced`; see `BUILD-STATUS.md`)
+3. **Tab 3 — GitHub README (Architecture & Composability):** `https://github.com/yawiofjangia/indexforge#why-this-is-a-primitive-composability`
+4. **Tab 4 — Verified Source on Sourcify:** `https://sourcify.dev/#/lookup/0xc13019455F15ce36ca22927527cc339Ca33caA95`
 
 ---
 
@@ -43,11 +43,11 @@ Built IndexForge for @buildonbase (Programmable track — "build-your-own stock 
 
 Read-only composable index primitive on Base Sepolia: divisor rebalancing, multi-index registry & IIndexCalculator proof.
 
-Demo: <DASHBOARD_URL>
-Repo: <REPO_URL>
+Demo: https://yawiofjangia.github.io/indexforge/
+Repo: https://github.com/yawiofjangia/indexforge
 ```
 
-*(251 characters with placeholders; 272 characters on X after `t.co` wraps both URLs to 23 characters each — safely ≤ 280.)*
+*(272 weighted characters on X after `t.co` wraps both URLs to 23 characters each — safely ≤ 280.)*
 
 ---
 
@@ -59,12 +59,12 @@ Prepare these fields before opening the official form (`https://forms.gle/VRVdzr
 - [ ] **Track:** `Programmable Stock Markets`
 - [ ] **Project Name:** `IndexForge`
 - [ ] **Short Description:** Composable, read-only on-chain index primitive for tokenized stocks on Base Sepolia (divisor-method calculation, permissionless registry, Chainlink-Automation-compatible rebalance keeper, `IIndexCalculator` + `IndexLevelConsumer` example; testnet mock prices, informational only, no trading or token issuance).
-- [ ] **GitHub Repository URL:** `<REPO_URL>`
-- [ ] **Live Dashboard URL (GitHub Pages):** `<DASHBOARD_URL>`
+- [ ] **GitHub Repository URL:** `https://github.com/yawiofjangia/indexforge`
+- [ ] **Live Dashboard URL (GitHub Pages):** `https://yawiofjangia.github.io/indexforge/`
 - [ ] **Loom Demo Video URL:** Public Loom link (≤ 2 min)
 - [ ] **Base Sepolia Contract Addresses** (from `deployments/base-sepolia.json`):
-  - `MockPriceFeed`: `<ADDRESS>`
-  - `IndexRegistry`: `<ADDRESS>`
-  - `IndexCalculator`: `<ADDRESS>`
-  - `RebalanceKeeper`: `<ADDRESS>`
-  - `IndexLevelConsumer`: `<ADDRESS>`
+  - `MockPriceFeed`: `0x8DC746Ac4A835A54281Df24804350d559baA97b0`
+  - `IndexRegistry`: `0x587007e86F3D8568919A0294233846FA55DC01eb`
+  - `IndexCalculator`: `0xc13019455F15ce36ca22927527cc339Ca33caA95`
+  - `RebalanceKeeper`: `0x23953f3ccbf08102192Edd5F3eD8e7A8CDf78509`
+  - `IndexLevelConsumer`: `0x8E16212ceE775289BE9f1b6ED799D316a1F922B3`

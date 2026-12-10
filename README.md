@@ -55,10 +55,11 @@ contract MyIndexReader {
 
 | Resource | Link |
 | --- | --- |
-| Static Dashboard (GitHub Pages) | Serves `/docs` (automatically falls back to embedded snapshot for `FORGE-5` and `FORGE-3` if RPC is unreachable) |
+| Static Dashboard (GitHub Pages) | https://yawiofjangia.github.io/indexforge/ (serves `/docs`, enabled after push; automatically falls back to embedded snapshot for `FORGE-5` and `FORGE-3` if RPC is unreachable) |
+| GitHub Repository | https://github.com/yawiofjangia/indexforge |
 | Network | Base Sepolia (`chainId: 84532`) |
 | Explorer | https://sepolia.basescan.org |
-| Sourcify Verification | https://sourcify.dev (run `npm run verify:sourcify` post-deploy) |
+| Sourcify Verification | https://sourcify.dev (run `npm run verify:sourcify` via Sourcify API v2) |
 | Official Contest Rules | https://www.base.org/stocksmaxxing/rules |
 
 ---
@@ -87,11 +88,20 @@ flowchart LR
 | --- | --- | --- |
 | `IPriceFeed.sol` | Read-only price interface (`getPrice` + Chainlink AggregatorV3-shaped `latestRoundData`) | _Interface (not deployed)_ |
 | `IIndexCalculator.sol` | Read-only composability interface (`computeLevel`, `currentWeights`, `driftBps`, `getIndexState`, `LevelComputed`) | _Interface (not deployed)_ |
-| `MockPriceFeed.sol` | Testnet-only owner-managed 8-decimal mock price feed | Filled by deploy script |
-| `IndexRegistry.sol` | Permissionless registry for index basket definitions (no admin pause, non-upgradeable) | Filled by deploy script |
-| `IndexCalculator.sol` | Divisor-method level, floor-division weights, drift bps, `poke`, one-time immutable keeper wiring | Filled by deploy script |
-| `RebalanceKeeper.sol` | Chainlink-Automation-compatible `checkUpkeep` / `performUpkeep` for schedule & drift rebalances | Filled by deploy script |
-| `examples/IndexLevelConsumer.sol` | Deployed third-party composability example recording auditable `IIndexCalculator` checkpoints | Filled by deploy script |
+| `MockPriceFeed.sol` | Testnet-only owner-managed 8-decimal mock price feed | [`0x8DC746Ac4A835A54281Df24804350d559baA97b0`](https://sepolia.basescan.org/address/0x8DC746Ac4A835A54281Df24804350d559baA97b0) |
+| `IndexRegistry.sol` | Permissionless registry for index basket definitions (no admin pause, non-upgradeable) | [`0x587007e86F3D8568919A0294233846FA55DC01eb`](https://sepolia.basescan.org/address/0x587007e86F3D8568919A0294233846FA55DC01eb) |
+| `IndexCalculator.sol` | Divisor-method level, floor-division weights, drift bps, `poke`, one-time immutable keeper wiring | [`0xc13019455F15ce36ca22927527cc339Ca33caA95`](https://sepolia.basescan.org/address/0xc13019455F15ce36ca22927527cc339Ca33caA95) |
+| `RebalanceKeeper.sol` | Chainlink-Automation-compatible `checkUpkeep` / `performUpkeep` for schedule & drift rebalances | [`0x23953f3ccbf08102192Edd5F3eD8e7A8CDf78509`](https://sepolia.basescan.org/address/0x23953f3ccbf08102192Edd5F3eD8e7A8CDf78509) |
+| `examples/IndexLevelConsumer.sol` | Deployed third-party composability example recording auditable `IIndexCalculator` checkpoints | [`0x8E16212ceE775289BE9f1b6ED799D316a1F922B3`](https://sepolia.basescan.org/address/0x8E16212ceE775289BE9f1b6ED799D316a1F922B3) |
+
+### Live Demo Evidence (Base Sepolia)
+
+| Milestone | Transaction | Block |
+| --- | --- | ---: |
+| Create `FORGE-5` (`indexId = 1`) | [`0x4d95d2ec2039…74b43bb`](https://sepolia.basescan.org/tx/0x4d95d2ec2039c145a5e1c45c6892fbf6ea07ac26c9ac55c3df2bc4aaa74b43bb) | `69824141` |
+| Create `FORGE-3` (`indexId = 2`) | [`0x7c9e9e4bb756…f4626ed`](https://sepolia.basescan.org/tx/0x7c9e9e4bb756984048878b93adf19eddf1748b44eca1a52e71f296b21f4626ed) | `69824150` |
+| Initial `IndexLevelConsumer` checkpoint | [`0x6e948461ad98…3e4fdecd`](https://sepolia.basescan.org/tx/0x6e948461ad98c0364e37894bfec63c9aa0ed9db57c7154acc6b7ad363e4fdecd) | `69824165` |
+| Rebalance tx | Rebalance tx: see BUILD-STATUS.md | — |
 
 ### Demo Indexes Registered on Deployment
 
