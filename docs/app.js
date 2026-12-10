@@ -3,6 +3,9 @@
 
   const cfg = window.INDEXFORGE_CONFIG;
   const ZERO_ADDR = "0x0000000000000000000000000000000000000000";
+  const LOG_CHUNK_SIZE = 190;
+  const LOG_CHUNK_CONCURRENCY = 5;
+  const RPC_TIMEOUT_MS = 20000;
 
   const REGISTRY_ABI = [
     "function getIndex(uint256 indexId) view returns (tuple(string name, bytes32[] symbols, uint16[] weightsBps, uint32 rebalanceInterval, uint16 driftThresholdBps, uint256 baseLevel, address creator, uint64 createdAt))"
@@ -31,6 +34,7 @@
 
   let activeIndexId = Number(cfg.indexId) || 1;
   let activeRpcUrl = null;
+  let loadSeq = 0;
 
   function $(id) {
     return document.getElementById(id);
@@ -121,6 +125,7 @@
     select.value = String(activeIndexId);
     select.addEventListener("change", () => {
       activeIndexId = Number(select.value);
+      setStatus(false, "Loading…");
       loadChainData(activeIndexId);
     });
   }
@@ -146,9 +151,20 @@
       .join("");
   }
 
-  function renderLiveSparkline(points) {
+  function renderLiveSparkline(points, errorMsg) {
     const box = $("live-sparkline-box");
     const meta = $("sparkline-meta");
+
+    if (errorMsg) {
+      meta.textContent = "History unavailable (RPC)";
+      box.innerHTML = `
+        <span class="mono" style="color:var(--warn);font-size:0.84rem;">
+          History unavailable (RPC) — unable to load LevelComputed logs (see console)
+        </span>
+      `;
+      return;
+    }
+
     const list = Array.isArray(points) ? points.slice(-50) : [];
 
     if (list.length < 2) {
@@ -238,12 +254,16 @@
     const lastRebWrap = $("kpi-last-reb-wrap");
     const lastRebEl = $("kpi-last-reb");
     if (lastRebWrap && lastRebEl) {
-      if (data.rebalanceCount > 0 && data.rebalances && data.rebalances.length > 0) {
-        const latest = data.rebalances[0];
-        const txPart = latest.txHash
-          ? `<a href="${cfg.explorerUrl}/tx/${latest.txHash}" target="_blank" rel="noreferrer">${latest.txHash.slice(0, 10)}…</a>`
-          : `<span style="color:var(--muted)">snapshot</span>`;
-        lastRebEl.innerHTML = `${fmtTime(latest.timestamp)} · ${latest.trigger} · ${txPart}`;
+      if (Number(data.rebalanceCount) > 0) {
+        if (data.rebalances && data.rebalances.length > 0) {
+          const latest = data.rebalances[0];
+          const txPart = latest.txHash
+            ? `<a href="${cfg.explorerUrl}/tx/${latest.txHash}" target="_blank" rel="noreferrer">${latest.txHash.slice(0, 10)}…</a>`
+            : `<span style="color:var(--muted)">snapshot</span>`;
+          lastRebEl.innerHTML = `${fmtTime(latest.timestamp)} · ${latest.trigger} · ${txPart}`;
+        } else {
+          lastRebEl.innerHTML = `<span style="color:var(--warn)">history unavailable (RPC)</span>`;
+        }
         lastRebWrap.style.display = "";
       } else {
         lastRebWrap.style.display = "none";
@@ -256,7 +276,7 @@
     $("kpi-last-computed").textContent = fmtTime(data.lastComputedAt);
 
     renderConsumerProof(isLive, data.consumerProof || null);
-    renderLiveSparkline(data.levelHistory || []);
+    renderLiveSparkline(data.levelHistory || [], data.levelHistoryError || null);
 
     // Constituents table
     const threshold = Number(data.driftThresholdBps) || 300;
@@ -301,7 +321,10 @@
       .join("");
 
     // Rebalance history table
-    if (!data.rebalances || data.rebalances.length === 0) {
+    if (data.rebalancesError) {
+      $("rebalances-body").innerHTML =
+        '<tr><td colspan="7" class="mono" style="color:var(--warn)">History unavailable (RPC) — unable to load Rebalanced logs (see console).</td></tr>';
+    } else if (!data.rebalances || data.rebalances.length === 0) {
       $("rebalances-body").innerHTML =
         '<tr><td colspan="7" class="mono" style="color:var(--muted)">No on-chain rebalance events recorded yet.</td></tr>';
     } else {
@@ -329,23 +352,85 @@
     }
   }
 
-  async function queryLogsSafe(contract, filter, fromBlock, provider) {
+  function sortLogsChrono(logs) {
+    return logs.slice().sort((a, b) =>
+      a.blockNumber !== b.blockNumber
+        ? a.blockNumber - b.blockNumber
+        : (a.index || 0) - (b.index || 0)
+    );
+  }
+
+  async function queryLogsSafe(contract, filter, fromBlock, provider, label) {
+    const tag = label || "logs";
+    const start = Math.max(0, Number(fromBlock) || 0);
     try {
-      return await contract.queryFilter(filter, fromBlock, "latest");
-    } catch (_) {
-      // Public RPCs may cap eth_getLogs block range; retry in bounded chunks up to head
-      const latest = await provider.getBlockNumber();
-      const start = Math.max(0, fromBlock);
-      const step = 9000;
-      const out = [];
-      // Cap at most 10 chunks (90,000 blocks) to avoid rate-limiting
-      const effectiveStart = Math.max(start, latest - step * 10);
-      for (let b = effectiveStart; b <= latest; b += step) {
-        const to = Math.min(latest, b + step - 1);
-        const chunk = await contract.queryFilter(filter, b, to);
-        for (const ev of chunk) out.push(ev);
+      const logs = await contract.queryFilter(filter, start, "latest");
+      return { ok: true, logs: sortLogsChrono(logs), error: null };
+    } catch (directErr) {
+      const directMsg = (directErr && (directErr.shortMessage || directErr.message)) || String(directErr);
+      console.warn(`[IndexForge] ${tag}: full-range eth_getLogs failed (${directMsg}); retrying in ${LOG_CHUNK_SIZE}-block chunks`);
+
+      let latest;
+      try {
+        latest = await provider.getBlockNumber();
+      } catch (headErr) {
+        const msg = (headErr && (headErr.shortMessage || headErr.message)) || String(headErr);
+        console.error(`[IndexForge] ${tag}: getBlockNumber failed (${msg})`);
+        return { ok: false, logs: [], error: msg };
       }
-      return out;
+
+      if (latest < start) {
+        return { ok: true, logs: [], error: null };
+      }
+
+      const ranges = [];
+      for (let b = start; b <= latest; b += LOG_CHUNK_SIZE) {
+        ranges.push([b, Math.min(latest, b + LOG_CHUNK_SIZE - 1)]);
+      }
+
+      const out = [];
+      const failedChunks = [];
+      let cursor = 0;
+
+      async function worker() {
+        while (cursor < ranges.length) {
+          const idx = cursor++;
+          const [from, to] = ranges[idx];
+          let lastErr = null;
+          let success = false;
+          for (let attempt = 0; attempt < 2; attempt++) {
+            try {
+              const chunk = await contract.queryFilter(filter, from, to);
+              for (const ev of chunk) out.push(ev);
+              success = true;
+              break;
+            } catch (chunkErr) {
+              lastErr = chunkErr;
+              if (attempt === 0) {
+                await new Promise((r) => setTimeout(r, 250));
+              }
+            }
+          }
+          if (!success) {
+            const msg = (lastErr && (lastErr.shortMessage || lastErr.message)) || String(lastErr);
+            console.error(`[IndexForge] ${tag}: chunk [${from}..${to}] failed: ${msg}`);
+            failedChunks.push({ from, to, error: msg });
+          }
+        }
+      }
+
+      const workers = [];
+      const count = Math.min(LOG_CHUNK_CONCURRENCY, ranges.length);
+      for (let w = 0; w < count; w++) workers.push(worker());
+      await Promise.all(workers);
+
+      if (failedChunks.length > 0) {
+        const summary = `${failedChunks.length}/${ranges.length} chunk(s) failed (first: [${failedChunks[0].from}..${failedChunks[0].to}] ${failedChunks[0].error})`;
+        console.error(`[IndexForge] ${tag}: ${summary}`);
+        return { ok: false, logs: sortLogsChrono(out), error: summary };
+      }
+
+      return { ok: true, logs: sortLogsChrono(out), error: null };
     }
   }
 
@@ -386,46 +471,55 @@
     const fromBlock = cfg.deployBlock > 0 ? cfg.deployBlock : 0;
 
     let rebalances = [];
+    let rebalancesError = null;
     try {
       const filter = keeper.filters.Rebalanced(id);
-      const logs = await queryLogsSafe(keeper, filter, fromBlock, provider);
-      rebalances = logs
-        .slice()
-        .reverse()
-        .map((ev) => {
-          const lb = ev.args.levelBefore;
-          const la = ev.args.levelAfter;
-          const diffWei = la >= lb ? la - lb : lb - la;
-          return {
-            timestamp: Number(ev.args.timestamp),
-            trigger: Number(ev.args.trigger) === 0 ? "SCHEDULE" : "DRIFT",
-            levelBefore: window.ethers.formatUnits(lb, 18),
-            levelAfter: window.ethers.formatUnits(la, 18),
-            diffWei: diffWei.toString(),
-            divisorBefore: window.ethers.formatUnits(ev.args.divisorBefore, 18),
-            divisorAfter: window.ethers.formatUnits(ev.args.divisorAfter, 18),
-            txHash: ev.transactionHash
-          };
-        });
-    } catch (_) {
-      // Event query optional if RPC prunes logs
+      const res = await queryLogsSafe(keeper, filter, fromBlock, provider, `Rebalanced(#${indexId})`);
+      if (!res.ok) {
+        rebalancesError = res.error || "RPC log query failed";
+      } else {
+        rebalances = res.logs
+          .slice()
+          .reverse()
+          .map((ev) => {
+            const lb = ev.args.levelBefore;
+            const la = ev.args.levelAfter;
+            const diffWei = la >= lb ? la - lb : lb - la;
+            return {
+              blockNumber: ev.blockNumber,
+              timestamp: Number(ev.args.timestamp),
+              trigger: Number(ev.args.trigger) === 0 ? "SCHEDULE" : "DRIFT",
+              levelBefore: window.ethers.formatUnits(lb, 18),
+              levelAfter: window.ethers.formatUnits(la, 18),
+              diffWei: diffWei.toString(),
+              divisorBefore: window.ethers.formatUnits(ev.args.divisorBefore, 18),
+              divisorAfter: window.ethers.formatUnits(ev.args.divisorAfter, 18),
+              txHash: ev.transactionHash
+            };
+          });
+      }
+    } catch (err) {
+      rebalancesError = (err && (err.shortMessage || err.message)) || String(err);
+      console.error(`[IndexForge] Rebalanced(#${indexId}) query error:`, err);
     }
 
     let levelHistory = [];
+    let levelHistoryError = null;
     try {
       const lcFilter = calc.filters.LevelComputed(id);
-      const lcLogs = await queryLogsSafe(calc, lcFilter, fromBlock, provider);
-      lcLogs.sort((a, b) =>
-        a.blockNumber !== b.blockNumber
-          ? a.blockNumber - b.blockNumber
-          : (a.index || 0) - (b.index || 0)
-      );
-      levelHistory = lcLogs.slice(-50).map((ev) => ({
-        timestamp: Number(ev.args.timestamp),
-        level: Number(window.ethers.formatUnits(ev.args.level, 18))
-      }));
-    } catch (_) {
-      // Optional if RPC prunes logs
+      const lcRes = await queryLogsSafe(calc, lcFilter, fromBlock, provider, `LevelComputed(#${indexId})`);
+      if (!lcRes.ok) {
+        levelHistoryError = lcRes.error || "RPC log query failed";
+      } else {
+        levelHistory = lcRes.logs.slice(-50).map((ev) => ({
+          blockNumber: ev.blockNumber,
+          timestamp: Number(ev.args.timestamp),
+          level: Number(window.ethers.formatUnits(ev.args.level, 18))
+        }));
+      }
+    } catch (err) {
+      levelHistoryError = (err && (err.shortMessage || err.message)) || String(err);
+      console.error(`[IndexForge] LevelComputed(#${indexId}) query error:`, err);
     }
 
     let consumerProof = null;
@@ -440,17 +534,18 @@
         if (countNum > 0) {
           let txHash = null;
           try {
-            const cpLogs = await queryLogsSafe(
+            const cpRes = await queryLogsSafe(
               consumer,
               consumer.filters.CheckpointRecorded(id),
               fromBlock,
-              provider
+              provider,
+              `CheckpointRecorded(#${indexId})`
             );
-            if (cpLogs.length > 0) {
-              txHash = cpLogs[cpLogs.length - 1].transactionHash;
+            if (cpRes.ok && cpRes.logs.length > 0) {
+              txHash = cpRes.logs[cpRes.logs.length - 1].transactionHash;
             }
-          } catch (_) {
-            // fallback to contract link if logs pruned
+          } catch (cpErr) {
+            console.warn(`[IndexForge] CheckpointRecorded(#${indexId}) lookup failed:`, cpErr);
           }
           consumerProof = {
             count: countNum,
@@ -460,12 +555,13 @@
             txHash
           };
         }
-      } catch (_) {
-        // Optional consumer proof
+      } catch (err) {
+        console.warn(`[IndexForge] consumerProof(#${indexId}) lookup failed:`, err);
       }
     }
 
     return {
+      indexId: Number(indexId),
       name: indexCfg.name,
       baseLevel: window.ethers.formatUnits(indexCfg.baseLevel, 18),
       level: window.ethers.formatUnits(levelWad, 18),
@@ -479,18 +575,22 @@
       upkeepNeeded: Boolean(due),
       constituents,
       rebalances,
+      rebalancesError,
       levelHistory,
+      levelHistoryError,
       consumerProof
     };
   }
 
   async function loadChainData(indexId) {
+    const seq = ++loadSeq;
     const deployed =
       cfg.contracts.calculator &&
       cfg.contracts.calculator !== ZERO_ADDR &&
       cfg.contracts.registry !== ZERO_ADDR;
 
     if (!deployed || typeof window.ethers === "undefined") {
+      if (seq !== loadSeq) return;
       setStatus(false, "Snapshot / RPC unreachable");
       renderDashboard(getSnapshotForIndex(indexId), false);
       return;
@@ -500,21 +600,42 @@
       ? [activeRpcUrl, ...cfg.rpcUrls.filter((u) => u !== activeRpcUrl)]
       : cfg.rpcUrls;
 
+    let bestPartial = null;
     for (const rpc of rpcs) {
+      let timerId = null;
       try {
         const live = await Promise.race([
           fetchLiveFromRpc(rpc, indexId),
-          new Promise((_, reject) =>
-            setTimeout(() => reject(new Error("RPC timeout")), 8000)
-          )
+          new Promise((_, reject) => {
+            timerId = setTimeout(() => reject(new Error("RPC timeout")), RPC_TIMEOUT_MS);
+          })
         ]);
-        activeRpcUrl = rpc;
-        setStatus(true, "Live · Base Sepolia");
-        renderDashboard(live, true);
-        return;
-      } catch (_) {
-        // try next RPC
+        if (timerId) clearTimeout(timerId);
+        if (seq !== loadSeq) return;
+
+        // If core state succeeded and event logs succeeded, render immediately.
+        if (!live.rebalancesError && !live.levelHistoryError) {
+          activeRpcUrl = rpc;
+          setStatus(true, "Live · Base Sepolia");
+          renderDashboard(live, true);
+          return;
+        }
+        // Keep partial live result in case all RPCs fail log queries, and try next RPC for full history.
+        if (!bestPartial) bestPartial = { rpc, live };
+        console.warn(`[IndexForge] RPC ${rpc} returned state for #${indexId} but had log errors; trying next RPC`);
+      } catch (err) {
+        if (timerId) clearTimeout(timerId);
+        const msg = (err && (err.shortMessage || err.message)) || String(err);
+        console.warn(`[IndexForge] RPC ${rpc} failed for #${indexId}: ${msg}`);
       }
+    }
+
+    if (seq !== loadSeq) return;
+    if (bestPartial) {
+      activeRpcUrl = bestPartial.rpc;
+      setStatus(true, "Live · Base Sepolia");
+      renderDashboard(bestPartial.live, true);
+      return;
     }
 
     setStatus(false, "Snapshot / RPC unreachable");
@@ -685,9 +806,25 @@
     });
   }
 
-  initIndexSwitcher();
-  renderContractsFooter();
-  renderSimulatedBacktest();
-  wireCopyButton();
-  loadChainData(activeIndexId);
+  window.INDEXFORGE_INTERNALS = {
+    LOG_CHUNK_SIZE,
+    LOG_CHUNK_CONCURRENCY,
+    RPC_TIMEOUT_MS,
+    REGISTRY_ABI,
+    FEED_ABI,
+    CALC_ABI,
+    KEEPER_ABI,
+    CONSUMER_ABI,
+    queryLogsSafe,
+    fetchLiveFromRpc,
+    renderDashboard
+  };
+
+  if (!window.__INDEXFORGE_DISABLE_AUTO_INIT__) {
+    initIndexSwitcher();
+    renderContractsFooter();
+    renderSimulatedBacktest();
+    wireCopyButton();
+    loadChainData(activeIndexId);
+  }
 })();

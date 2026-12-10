@@ -10,7 +10,8 @@
     "deploy:sepolia": "hardhat run scripts/deploy.ts --network baseSepolia",
     "demo:sepolia": "hardhat run scripts/demo.ts --network baseSepolia",
     "verify:local": "ts-node scripts/verify-local.ts",
-    "verify:sourcify": "ts-node scripts/verify-sourcify.ts"
+    "verify:sourcify": "ts-node scripts/verify-sourcify.ts",
+    "check:dashboard": "ts-node scripts/check-dashboard-data.ts"
   },
   "devDependencies": {
     "@nomicfoundation/hardhat-ethers": "^3.0.8",

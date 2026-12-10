@@ -137,3 +137,83 @@ All code, testing, and compliance requirements in `CRITERIA.md` are satisfied lo
 - **`npm run demo:local` (back-to-back x2):** PASS on both consecutive runs (diff `512 wei`, post-rebalance drift `1 bps`, `FORGE-3` isolation PASS, copy-paste summary printed).
 - **Dashboard (`docs/`):** `node --check docs/app.js docs/config.js` clean; local HTTP serve returned HTTP 200 for all assets; Node VM render check confirmed `0.000000000000000512` (`512 wei`) continuity delta and `Last rebalance` KPI visibility for `FORGE-5` (hidden for `FORGE-3`).
 - **Compliance grep:** Clean — zero hits outside Solidity `returns (` / NatSpec and negated compliance disclaimers.
+
+## 9. Polish Pass 3 Changes & Verification (Live Dashboard Data Fixes)
+
+### Root Causes Diagnosed
+1. **Empty Rebalance History & LevelComputed History (Defect 1):**
+   - `docs/config.js` listed `https://sepolia.base.org` first in `rpcUrls`, so live loads hit `sepolia.base.org` by default.
+   - `sepolia.base.org` enforces a ~200-block limit on `eth_getLogs` and returned `413 Payload Too Large` on both the full-range query (`fromBlock: 69824124` to head, >20,500 blocks) and `queryLogsSafe`'s `step = 9000` fallback chunks.
+   - `fetchLiveFromRpc` wrapped both `Rebalanced` and `LevelComputed` queries in silent `catch (_)` blocks, swallowing the `413` errors and returning `[]` without any error state, causing the UI to misrender RPC failures as `"No on-chain rebalance events recorded yet."` and `"0 on-chain points"`. (Event ABI signatures matched `artifacts/` exactly; the sole failure was RPC chunking + silent error swallowing.)
+2. **Missing "Last rebalance" KPI Line for FORGE-5 (Defect 3):**
+   - `renderDashboard` hid `#kpi-last-reb-wrap` whenever `data.rebalances.length === 0`, even when `rebalanceCount > 0`. Because Defect 1 emptied `data.rebalances`, the KPI line disappeared for FORGE-5 despite `rebalanceCount == 2`.
+3. **FORGE-3 Live Switcher Race & State Isolation (Defect 2):**
+   - `loadChainData(indexId)` lacked an async request-sequence guard (`loadSeq`), so switching from FORGE-5 to FORGE-3 while an in-flight RPC call (or 8s timeout) was still resolving could overwrite or mix stale state into the active view; switching also left prior index values visible without a loading transition.
+
+### Fixes Implemented
+- **`docs/config.js`:** Prioritized `https://base-sepolia-rpc.publicnode.com` ahead of `https://sepolia.base.org` in `rpcUrls` (full-range `eth_getLogs` succeeds in a single call on `publicnode`, with `sepolia.base.org` retained as fallback). Preserved all contract addresses, `deployBlock: 69824124`, and embedded snapshots.
+- **`docs/app.js`:**
+  - Lowered `queryLogsSafe` chunk size to `LOG_CHUNK_SIZE = 190` blocks (`<= 190`, within `sepolia.base.org`'s 200-block cap) with bounded concurrency (`LOG_CHUNK_CONCURRENCY = 5`), 1 retry per failed chunk, `console.warn`/`console.error` surfacing per failed chunk, and explicit `{ ok, logs, error }` return shape.
+  - Propagated `rebalancesError` and `levelHistoryError` into `renderDashboard` so RPC log failures render a distinct `"History unavailable (RPC)"` state instead of the empty-history message; empty states only appear when queries succeed (`error === null`) with zero events.
+  - Updated `loadChainData` to prefer an RPC whose state **and** log queries both succeed, fall back to the next RPC if logs fail, and guard every `await` with a monotonic `loadSeq` token so out-of-order responses from prior index selections are discarded. Live mode never reads from `cfg.snapshots`.
+  - Updated the **Last rebalance** KPI line so it hides **only** when `rebalanceCount == 0`; when `rebalanceCount > 0` it renders timestamp, trigger (`DRIFT`/`SCHEDULE`), and Basescan tx link from the latest `Rebalanced` event (or `"history unavailable (RPC)"` if logs failed).
+  - Exposed `window.INDEXFORGE_INTERNALS` so `scripts/check-dashboard-data.ts` executes the exact same ABI strings, RPC list, `LOG_CHUNK_SIZE`, `queryLogsSafe`, and `fetchLiveFromRpc` directly from `docs/config.js` + `docs/app.js`.
+- **`scripts/check-dashboard-data.ts` + `package.json` (`npm run check:dashboard`):**
+  - Imports `docs/config.js` + `docs/app.js` directly via Node VM (no duplicated constants), fetches live FORGE-5 and FORGE-3 via the dashboard code path, compares every field against independent direct contract reads using compiled `artifacts/` ABIs, and exits non-zero on any mismatch.
+
+### Pass-3 Verification Results
+
+#### `npm run check:dashboard` (live Base Sepolia)
+```text
+> indexforge@1.0.0 check:dashboard
+> ts-node scripts/check-dashboard-data.ts
+
+=== IndexForge Dashboard Live Data Verification ===
+Source         : imported directly from docs/config.js + docs/app.js via Node VM
+RPC list       : https://base-sepolia-rpc.publicnode.com, https://sepolia.base.org
+Deploy block   : 69824124
+Log chunk size : 190 blocks (must be <= 190)
+
+--- FORGE-5 (indexId = 1) via https://base-sepolia-rpc.publicnode.com ---
+Name           : FORGE-5
+Level          : 1097.222456287864098948 (direct: 1097.222456287864098948)
+Base level     : 1000.0
+Divisor        : 0.911392210639956955 (direct: 0.911392210639956955)
+Max drift (bps): 1 (direct: 1)
+Rebalance count: 2 (direct: 2)
+Upkeep due     : false (direct: false)
+Rebalanced logs: 2 (error: null)
+LevelComputed  : 5 points (error: null)
+Consumer proof : checkpoint #2, level=1097.222456287864098948, tx=0x7028e80053d3b8f21c2a1103c0ffe2924e19498fc9195690625a6256e7b715ae
+  Rebalance #1: trigger=DRIFT diffWei=512 block=69824207 tx=0xeeb3c93300a54e812333ab986e7c123cf16f7fca330973602556cb152ef6c739
+  Rebalance #2: trigger=SCHEDULE diffWei=1193 block=69842749 tx=0x4da64c5871f9663ffcdbcef669ef683ab06ddedfbad683e6eb6d2f3dd62fe80c
+[PASS] FORGE-5 dashboard path matches on-chain truth & direct contract reads
+
+--- FORGE-3 (indexId = 2) via https://base-sepolia-rpc.publicnode.com ---
+Name           : FORGE-3
+Base level     : 500.0 (direct: 500.0)
+Level          : 482.499999999999999733 (direct: 482.499999999999999733)
+Divisor        : 1.0 (direct: 1.0)
+Threshold (bps): 500 (direct: 500)
+Max drift (bps): 1306 (direct: 1306)
+Rebalance count: 0 (direct: 0)
+Upkeep due     : true (direct: true)
+Symbols        : NVDA/MSFT/AAPL (direct: NVDA/MSFT/AAPL)
+Target weights : 4000/3500/2500 (direct: 4000/3500/2500)
+Current weights: 2694/4715/2590 (direct: 2694/4715/2590)
+Rebalanced logs: 0 (error: null)
+LevelComputed  : 1 points (error: null)
+[PASS] FORGE-3 dashboard path matches on-chain truth & direct contract reads
+
+ALL DASHBOARD LIVE-DATA CHECKS PASSED.
+```
+
+- **Syntax check:** `node --check docs/app.js docs/config.js` — PASS.
+- **Node VM DOM checks:**
+  - Live FORGE-5 render: `Live · Base Sepolia`, `rebalanceCount = 2`, `Last rebalance` KPI visible (`SCHEDULE` + `0x4da64c58…`), `5 LevelComputed events` SVG sparkline, rebalance rows with `512 wei` and `1193 wei`.
+  - Live FORGE-3 switch render: `Base 500.00`, `Divisor 1.000000`, `Threshold 500 bps`, `rebalanceCount = 0`, `Last rebalance` hidden, `UPKEEP DUE`, `NVDA 40.00% / MSFT 35.00% / AAPL 25.00%`, empty rebalance table message.
+  - RPC log error state: renders `"History unavailable (RPC)"` in both sparkline and rebalance table and `"history unavailable (RPC)"` in `Last rebalance` KPI (distinct from empty state).
+  - Snapshot fallback mode (no `ethers`): renders `Snapshot / RPC unreachable`, FORGE-5 (`1,082.50`, consumer strip hidden) and switches cleanly to FORGE-3 (`500.00` base, `593.75` level, `Last rebalance` hidden).
+- **Local HTTP serve:** `index.html`, `style.css`, `config.js`, `app.js` all returned HTTP 200.
+- **Compliance grep:** Clean — zero hits in `docs/` outside Solidity ABI `returns (` syntax and negated compliance disclaimers.
+

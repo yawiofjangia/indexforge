@@ -8,8 +8,8 @@ window.INDEXFORGE_CONFIG = {
   chainId: 84532,
   explorerUrl: "https://sepolia.basescan.org",
   rpcUrls: [
-    "https://sepolia.base.org",
-    "https://base-sepolia-rpc.publicnode.com"
+    "https://base-sepolia-rpc.publicnode.com",
+    "https://sepolia.base.org"
   ],
   repoUrl: "https://github.com/yawiofjangia/indexforge",
   rulesUrl: "https://www.base.org/stocksmaxxing/rules",
