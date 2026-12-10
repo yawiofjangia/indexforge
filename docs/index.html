@@ -19,6 +19,10 @@
         <p>A composable on-chain index primitive for tokenized stocks on Base</p>
       </div>
       <div class="badges">
+        <div class="index-switcher">
+          <label for="index-select">Index</label>
+          <select id="index-select" aria-label="Select registered index"></select>
+        </div>
         <span class="badge badge-accent">Programmable Track</span>
         <span class="badge">Base Sepolia (84532)</span>
         <span id="status-badge" class="badge badge-snapshot">
@@ -52,6 +56,20 @@
       </div>
     </section>
 
+    <!-- Consumer Composability Proof Strip (hidden in snapshot mode) -->
+    <div id="consumer-proof-strip" class="consumer-strip" style="display:none;"></div>
+
+    <!-- Live Level History Sparkline -->
+    <section class="card sparkline-card">
+      <div class="card-header">
+        <h2>On-Chain Level History (<code>LevelComputed</code>)</h2>
+        <span class="card-sub" id="sparkline-meta">Latest on-chain checkpoints (up to 50 points)</span>
+      </div>
+      <div id="live-sparkline-box" class="sparkline-box">
+        <span class="mono" style="color:var(--muted);">Loading level history…</span>
+      </div>
+    </section>
+
     <!-- Constituents Table -->
     <section class="card">
       <div class="card-header">
@@ -67,7 +85,7 @@
               <th class="num">Current Weight</th>
               <th class="drift-cell">Signed Drift</th>
               <th class="num">Mock Price (USD)</th>
-              <th class="num">Last Updated</th>
+              <th class="num">Price Age</th>
             </tr>
           </thead>
           <tbody id="constituents-body">
@@ -129,7 +147,7 @@
         <span class="card-sub">Read-only code explainer · No wallet connection or trading surface</span>
       </div>
       <p style="margin-top:0;color:var(--muted);font-size:0.9rem;">
-        <code>IndexRegistry.createIndex</code> is permissionless: any contract or developer can register a new rules-based basket (2–20 constituents, weights summing to 10,000 bps, schedule interval &ge; 60s, drift threshold &le; 5,000 bps) and compute its level via <code>IndexCalculator</code>.
+        <code>IndexRegistry.createIndex</code> is permissionless: any contract or developer can register a new rules-based basket (2–20 constituents, weights summing to 10,000 bps, schedule interval &ge; 60s, drift threshold &le; 5,000 bps) and compute its level via <code>IIndexCalculator</code>.
       </p>
       <div class="code-wrap">
         <button class="copy-btn" id="copy-snippet-btn" type="button">Copy</button>

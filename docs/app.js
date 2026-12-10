@@ -14,7 +14,8 @@
     "function computeLevel(uint256 indexId) view returns (uint256)",
     "function currentWeights(uint256 indexId) view returns (uint16[])",
     "function driftBps(uint256 indexId) view returns (uint16)",
-    "function getIndexState(uint256 indexId) view returns (uint256[] shares, uint256 divisor, uint256 lastLevel, uint64 lastComputedAt, uint64 initTimestamp, bool initialized)"
+    "function getIndexState(uint256 indexId) view returns (uint256[] shares, uint256 divisor, uint256 lastLevel, uint64 lastComputedAt, uint64 initTimestamp, bool initialized)",
+    "event LevelComputed(uint256 indexed indexId, uint256 level, uint256 timestamp)"
   ];
   const KEEPER_ABI = [
     "function rebalanceCount(uint256 indexId) view returns (uint256)",
@@ -22,6 +23,14 @@
     "function rebalanceDue(uint256 indexId) view returns (bool)",
     "event Rebalanced(uint256 indexed indexId, uint256 levelBefore, uint256 levelAfter, uint256 divisorBefore, uint256 divisorAfter, uint256 timestamp, uint8 trigger)"
   ];
+  const CONSUMER_ABI = [
+    "function checkpointCount(uint256 indexId) view returns (uint256)",
+    "function latestCheckpoint(uint256 indexId) view returns (tuple(uint256 level, uint16 driftBps, uint64 timestamp, address caller))",
+    "event CheckpointRecorded(uint256 indexed indexId, uint256 indexed checkpointNumber, uint256 level, uint16 driftBps, uint256 timestamp, address indexed caller)"
+  ];
+
+  let activeIndexId = Number(cfg.indexId) || 1;
+  let activeRpcUrl = null;
 
   function $(id) {
     return document.getElementById(id);
@@ -42,10 +51,54 @@
     });
   }
 
+  function fmtPriceAge(updatedAtSec) {
+    if (!updatedAtSec) return { label: "--", stale: false };
+    const nowSec = Math.floor(Date.now() / 1000);
+    const age = Math.max(0, nowSec - Number(updatedAtSec));
+    let label;
+    if (age < 60) {
+      label = `updated ${age}s ago`;
+    } else if (age < 3600) {
+      label = `updated ${Math.floor(age / 60)}m ago`;
+    } else if (age < 86400) {
+      label = `updated ${Math.floor(age / 3600)}h ago`;
+    } else {
+      label = `updated ${Math.floor(age / 86400)}d ago`;
+    }
+    return { label, stale: age > 3600 };
+  }
+
   function setStatus(isLive, text) {
     const badge = $("status-badge");
     badge.className = "badge " + (isLive ? "badge-live" : "badge-snapshot");
     $("status-text").textContent = text;
+  }
+
+  function getConfiguredIndexes() {
+    if (Array.isArray(cfg.indexes) && cfg.indexes.length > 0) {
+      return cfg.indexes;
+    }
+    return [{ id: Number(cfg.indexId) || 1, name: "FORGE-5" }];
+  }
+
+  function getSnapshotForIndex(indexId) {
+    if (cfg.snapshots && cfg.snapshots[indexId]) {
+      return cfg.snapshots[indexId];
+    }
+    return cfg.snapshot;
+  }
+
+  function initIndexSwitcher() {
+    const select = $("index-select");
+    const list = getConfiguredIndexes();
+    select.innerHTML = list
+      .map((item) => `<option value="${item.id}">#${item.id} ${item.name}</option>`)
+      .join("");
+    select.value = String(activeIndexId);
+    select.addEventListener("change", () => {
+      activeIndexId = Number(select.value);
+      loadChainData(activeIndexId);
+    });
   }
 
   function renderContractsFooter() {
@@ -55,20 +108,100 @@
       ["MockPriceFeed", cfg.contracts.priceFeed],
       ["IndexRegistry", cfg.contracts.registry],
       ["IndexCalculator", cfg.contracts.calculator],
-      ["RebalanceKeeper", cfg.contracts.keeper]
+      ["RebalanceKeeper", cfg.contracts.keeper],
+      ["IndexLevelConsumer", cfg.contracts.consumer || ZERO_ADDR]
     ];
     $("contracts-list").innerHTML = entries
       .map(([name, addr]) => {
         const deployed = addr && addr !== ZERO_ADDR;
         const link = deployed
           ? `<a href="${cfg.explorerUrl}/address/${addr}" target="_blank" rel="noreferrer">${addr}</a>`
-          : `<span style="color:var(--muted)">Pending deploy (${addr.slice(0, 10)}…)</span>`;
+          : `<span style="color:var(--muted)">Filled by deploy script (${addr.slice(0, 10)}…)</span>`;
         return `<div class="contract-item"><strong>${name}</strong><br/>${link}</div>`;
       })
       .join("");
   }
 
-  function renderDashboard(data) {
+  function renderLiveSparkline(points) {
+    const box = $("live-sparkline-box");
+    const meta = $("sparkline-meta");
+    const list = Array.isArray(points) ? points.slice(-50) : [];
+
+    if (list.length < 2) {
+      meta.textContent = `${list.length} on-chain point${list.length === 1 ? "" : "s"}`;
+      const singleVal =
+        list.length === 1 ? `Latest recorded level: ${fmtFixed(list[0].level, 2)} · ` : "";
+      box.innerHTML = `
+        <span class="mono" style="color:var(--muted);font-size:0.84rem;">
+          ${singleVal}history builds as poke()/rebalances land on-chain
+        </span>
+      `;
+      return;
+    }
+
+    const vals = list.map((p) => Number(p.level));
+    const minV = Math.min(...vals);
+    const maxV = Math.max(...vals);
+    const span = maxV - minV;
+
+    const W = 540;
+    const H = 72;
+    const padX = 8;
+    const padY = 10;
+    const plotW = W - padX * 2;
+    const plotH = H - padY * 2;
+
+    const coords = vals.map((v, i) => {
+      const x = padX + (i / (vals.length - 1)) * plotW;
+      const norm = span > 1e-9 ? (v - minV) / span : 0.5;
+      const y = padY + plotH - norm * plotH;
+      return { x, y };
+    });
+
+    const dPath = coords
+      .map((c, i) => `${i === 0 ? "M" : "L"}${c.x.toFixed(1)},${c.y.toFixed(1)}`)
+      .join(" ");
+    const last = coords[coords.length - 1];
+
+    meta.textContent = `${list.length} LevelComputed event${list.length === 1 ? "" : "s"} (capped at latest 50)`;
+    box.innerHTML = `
+      <svg viewBox="0 0 ${W} ${H}" role="img" aria-label="On-chain LevelComputed sparkline">
+        <path d="${dPath}" fill="none" stroke="#0052ff" stroke-width="2.2" stroke-linejoin="round" stroke-linecap="round" />
+        <circle cx="${last.x.toFixed(1)}" cy="${last.y.toFixed(1)}" r="3.5" fill="#6ea8ff" />
+      </svg>
+      <div class="sparkline-labels">
+        <div>max: <strong style="color:var(--text)">${fmtFixed(maxV, 2)}</strong></div>
+        <div>min: <strong style="color:var(--text)">${fmtFixed(minV, 2)}</strong></div>
+        <div>pts: ${list.length}</div>
+      </div>
+    `;
+  }
+
+  function renderConsumerProof(isLive, consumerProof) {
+    const strip = $("consumer-proof-strip");
+    // Snapshot mode hides or fakes nothing — always hide in snapshot mode.
+    if (!isLive || !consumerProof || !consumerProof.count || consumerProof.count === 0) {
+      strip.style.display = "none";
+      strip.innerHTML = "";
+      return;
+    }
+
+    const txHtml = consumerProof.txHash
+      ? `<a class="mono" href="${cfg.explorerUrl}/tx/${consumerProof.txHash}" target="_blank" rel="noreferrer">view tx</a>`
+      : `<a class="mono" href="${cfg.explorerUrl}/address/${cfg.contracts.consumer}" target="_blank" rel="noreferrer">view contract</a>`;
+
+    strip.style.display = "flex";
+    strip.innerHTML = `
+      <span>
+        <strong>Composability proof:</strong>
+        <code>IndexLevelConsumer</code> checkpoint #${consumerProof.count} recorded level
+        <span class="mono">${fmtFixed(consumerProof.level, 6)}</span> at
+        <span class="mono">${fmtTime(consumerProof.timestamp)}</span> — ${txHtml}
+      </span>
+    `;
+  }
+
+  function renderDashboard(data, isLive) {
     $("index-name").textContent = data.name;
     $("kpi-level").textContent = fmtFixed(data.level, 2);
     $("kpi-base").textContent = fmtFixed(data.baseLevel, 2);
@@ -81,6 +214,9 @@
     $("kpi-keeper-status").style.color = data.upkeepNeeded ? "var(--warn)" : "var(--ok)";
     $("kpi-last-computed").textContent = fmtTime(data.lastComputedAt);
 
+    renderConsumerProof(isLive, data.consumerProof || null);
+    renderLiveSparkline(data.levelHistory || []);
+
     // Constituents table
     const threshold = Number(data.driftThresholdBps) || 300;
     $("constituents-body").innerHTML = data.constituents
@@ -92,6 +228,16 @@
         const colorCls =
           absDrift >= threshold ? "drift-high" : absDrift >= threshold * 0.5 ? "drift-warn" : "drift-ok";
         const signStr = signedDrift > 0 ? `+${signedDrift}` : String(signedDrift);
+
+        let ageHtml;
+        if (!isLive) {
+          ageHtml = `<span style="color:var(--muted)">snapshot</span>`;
+        } else {
+          const { label, stale } = fmtPriceAge(c.updatedAt);
+          const staleBadge = stale ? `<span class="badge-stale">stale mock price</span>` : "";
+          ageHtml = `${label}${staleBadge}`;
+        }
+
         return `
           <tr>
             <td class="mono"><strong>${c.symbol}</strong></td>
@@ -107,7 +253,7 @@
               </div>
             </td>
             <td class="num">$${Number(c.priceUsd).toFixed(2)}</td>
-            <td class="num">${fmtTime(c.updatedAt)}</td>
+            <td class="num">${ageHtml}</td>
           </tr>
         `;
       })
@@ -139,7 +285,7 @@
     }
   }
 
-  async function fetchLiveFromRpc(rpcUrl) {
+  async function fetchLiveFromRpc(rpcUrl, indexId) {
     const provider = new window.ethers.JsonRpcProvider(rpcUrl, cfg.chainId, {
       staticNetwork: true
     });
@@ -148,7 +294,7 @@
     const calc = new window.ethers.Contract(cfg.contracts.calculator, CALC_ABI, provider);
     const keeper = new window.ethers.Contract(cfg.contracts.keeper, KEEPER_ABI, provider);
 
-    const id = BigInt(cfg.indexId);
+    const id = BigInt(indexId);
     const [indexCfg, levelWad, curWeights, maxDrift, state, rebCount, nextReb, due] =
       await Promise.all([
         registry.getIndex(id),
@@ -173,9 +319,10 @@
       updatedAt: Number(priceResults[i][1])
     }));
 
+    const fromBlock = cfg.deployBlock > 0 ? cfg.deployBlock : 0;
+
     let rebalances = [];
     try {
-      const fromBlock = cfg.deployBlock > 0 ? cfg.deployBlock : 0;
       const filter = keeper.filters.Rebalanced(id);
       const logs = await keeper.queryFilter(filter, fromBlock, "latest");
       rebalances = logs
@@ -194,6 +341,54 @@
       // Event query optional if RPC prunes logs
     }
 
+    let levelHistory = [];
+    try {
+      const lcFilter = calc.filters.LevelComputed(id);
+      const lcLogs = await calc.queryFilter(lcFilter, fromBlock, "latest");
+      levelHistory = lcLogs.slice(-50).map((ev) => ({
+        timestamp: Number(ev.args.timestamp),
+        level: Number(window.ethers.formatUnits(ev.args.level, 18))
+      }));
+    } catch (_) {
+      // Optional if RPC prunes logs
+    }
+
+    let consumerProof = null;
+    if (cfg.contracts.consumer && cfg.contracts.consumer !== ZERO_ADDR) {
+      try {
+        const consumer = new window.ethers.Contract(cfg.contracts.consumer, CONSUMER_ABI, provider);
+        const [cpCount, latestCp] = await Promise.all([
+          consumer.checkpointCount(id),
+          consumer.latestCheckpoint(id)
+        ]);
+        const countNum = Number(cpCount);
+        if (countNum > 0) {
+          let txHash = null;
+          try {
+            const cpLogs = await consumer.queryFilter(
+              consumer.filters.CheckpointRecorded(id),
+              fromBlock,
+              "latest"
+            );
+            if (cpLogs.length > 0) {
+              txHash = cpLogs[cpLogs.length - 1].transactionHash;
+            }
+          } catch (_) {
+            // fallback to contract link if logs pruned
+          }
+          consumerProof = {
+            count: countNum,
+            level: window.ethers.formatUnits(latestCp.level, 18),
+            driftBps: Number(latestCp.driftBps),
+            timestamp: Number(latestCp.timestamp),
+            txHash
+          };
+        }
+      } catch (_) {
+        // Optional consumer proof
+      }
+    }
+
     return {
       name: indexCfg.name,
       baseLevel: window.ethers.formatUnits(indexCfg.baseLevel, 18),
@@ -207,11 +402,13 @@
       maxDriftBps: Number(maxDrift),
       upkeepNeeded: Boolean(due),
       constituents,
-      rebalances
+      rebalances,
+      levelHistory,
+      consumerProof
     };
   }
 
-  async function loadChainData() {
+  async function loadChainData(indexId) {
     const deployed =
       cfg.contracts.calculator &&
       cfg.contracts.calculator !== ZERO_ADDR &&
@@ -219,20 +416,25 @@
 
     if (!deployed || typeof window.ethers === "undefined") {
       setStatus(false, "Snapshot / RPC unreachable");
-      renderDashboard(cfg.snapshot);
+      renderDashboard(getSnapshotForIndex(indexId), false);
       return;
     }
 
-    for (const rpc of cfg.rpcUrls) {
+    const rpcs = activeRpcUrl
+      ? [activeRpcUrl, ...cfg.rpcUrls.filter((u) => u !== activeRpcUrl)]
+      : cfg.rpcUrls;
+
+    for (const rpc of rpcs) {
       try {
         const live = await Promise.race([
-          fetchLiveFromRpc(rpc),
+          fetchLiveFromRpc(rpc, indexId),
           new Promise((_, reject) =>
             setTimeout(() => reject(new Error("RPC timeout")), 8000)
           )
         ]);
+        activeRpcUrl = rpc;
         setStatus(true, "Live · Base Sepolia");
-        renderDashboard(live);
+        renderDashboard(live, true);
         return;
       } catch (_) {
         // try next RPC
@@ -240,7 +442,7 @@
     }
 
     setStatus(false, "Snapshot / RPC unreachable");
-    renderDashboard(cfg.snapshot);
+    renderDashboard(getSnapshotForIndex(indexId), false);
   }
 
   // Deterministic PRNG (Mulberry32) for 180-day simulated methodology illustration
@@ -263,12 +465,10 @@
     const vols = [0.013, 0.014, 0.026, 0.018, 0.015];
     const drifts = [0.0002, 0.0002, 0.0009, 0.0003, 0.0001];
 
-    // Generate synthetic daily prices
     const prices = [startPrices.slice()];
     for (let d = 1; d <= days; d++) {
       const prev = prices[d - 1];
       const next = prev.map((p, i) => {
-        // Approximate normal via Box-Muller
         const u1 = Math.max(1e-9, rand());
         const u2 = rand();
         const z = Math.sqrt(-2 * Math.log(u1)) * Math.cos(2 * Math.PI * u2);
@@ -278,12 +478,10 @@
       prices.push(next);
     }
 
-    // Buy-and-hold path (no rebalancing)
     const bhShares = startPrices.map((p, i) => (1000 * weights[i]) / p);
     const bhSeries = [];
     let maxDriftBH = 0;
 
-    // Monthly divisor-rebalanced path (every 30 days)
     let rebShares = startPrices.map((p, i) => (1000 * weights[i]) / p);
     let divisor = 1.0;
     const rebSeries = [];
@@ -293,7 +491,6 @@
     for (let d = 0; d <= days; d++) {
       const p = prices[d];
 
-      // Buy-and-hold level & drift
       const bhVals = p.map((px, i) => bhShares[i] * px);
       const bhSum = bhVals.reduce((a, b) => a + b, 0);
       bhSeries.push(bhSum);
@@ -303,7 +500,6 @@
         if (driftBps > maxDriftBH) maxDriftBH = driftBps;
       }
 
-      // Rebalanced level & drift
       const rVals = p.map((px, i) => rebShares[i] * px);
       const rSum = rVals.reduce((a, b) => a + b, 0);
       const rLevel = rSum / divisor;
@@ -314,7 +510,6 @@
         if (driftBps > maxDriftReb) maxDriftReb = driftBps;
       }
 
-      // Monthly rebalance at days 30, 60, 90, 120, 150
       if (d > 0 && d < days && d % 30 === 0) {
         rebShares = p.map((px, i) => (1000 * weights[i]) / px);
         const newSum = p.reduce((acc, px, i) => acc + rebShares[i] * px, 0);
@@ -323,7 +518,6 @@
       }
     }
 
-    // Build inline SVG chart
     const W = 820;
     const H = 260;
     const padL = 54;
@@ -415,8 +609,9 @@
     });
   }
 
+  initIndexSwitcher();
   renderContractsFooter();
   renderSimulatedBacktest();
   wireCopyButton();
-  loadChainData();
+  loadChainData(activeIndexId);
 })();

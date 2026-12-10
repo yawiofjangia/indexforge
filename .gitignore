@@ -11,4 +11,6 @@ deployments/*.local.json
 # Internal build/contest notes not for public repo
 CRITERIA.md
 CURSOR-BRIEF.md
+POLISH-*.md
 cursor-build-*.log
+cursor-polish-*.log

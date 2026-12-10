@@ -57,13 +57,16 @@
 Fund a Base Sepolia wallet with test ETH, then run:
 
 ```bash
-# 1. Deploy MockPriceFeed, IndexRegistry, IndexCalculator, RebalanceKeeper;
-#    seed mock prices; create & initialize FORGE-5; write deployments/base-sepolia.json;
-#    and update docs/config.js with the live Base Sepolia addresses + deployBlock.
+# 1. Deploy MockPriceFeed, IndexRegistry, IndexCalculator, RebalanceKeeper, IndexLevelConsumer;
+#    seed mock prices; create & initialize FORGE-5 and FORGE-3; record initial checkpoint;
+#    write deployments/base-sepolia.json; and update docs/config.js.
 DEPLOYER_KEY_FILE=/path/to/deployer-key.json npm run deploy:sepolia
 # (or: DEPLOYER_PRIVATE_KEY=0x... npm run deploy:sepolia)
 
-# 2. Run the live rebalance-cycle demonstration against Base Sepolia
+# 2. Verify all 5 deployed contracts on Sourcify (keyless)
+npm run verify:sourcify
+
+# 3. Run the live rebalance-cycle & FORGE-3 isolation demo against Base Sepolia
 #    (updates NVDA & MSFT mock prices, triggers drift rebalance, prints Basescan tx links).
 DEPLOYER_KEY_FILE=/path/to/deployer-key.json npm run demo:sepolia
 ```
@@ -72,7 +75,34 @@ After deployment:
 1. Update the contract address table and GitHub Pages URL in `README.md`.
 2. Commit `deployments/base-sepolia.json`, `docs/config.js`, and `README.md`, then push to GitHub and enable GitHub Pages serving `/docs`.
 
-## 6. CRITERIA.md Items Deferred to Submission Phase
+## 6. Polish Pass 1 Changes & Verification
+
+### Changes Implemented
+1. **One-time immutable keeper wiring (`IndexCalculator.setKeeper`):** Added `error KeeperAlreadySet()` and guarded `setKeeper` with `if (keeper != address(0)) revert KeeperAlreadySet();`. Once wired at deployment, the rebalance rule enforcer can never be swapped.
+2. **Composability interface & third-party consumer example:**
+   - Added `contracts/IIndexCalculator.sol` exposing the read surface (`computeLevel`, `currentWeights`, `driftBps`, `getIndexState`, `isInitialized`, `initializedAt`, and `LevelComputed`) and made `IndexCalculator` implement it.
+   - Added `contracts/examples/IndexLevelConsumer.sol` (permissionless `checkpoint(uint256)` + `latestCheckpoint(uint256)`, informational audit checkpointing only, zero value movement).
+3. **Second demo index (`FORGE-3`) & isolation proof:**
+   - Updated `scripts/deploy.ts` to create & initialize `FORGE-3` (`NVDA`/`MSFT`/`AAPL`, `4000`/`3500`/`2500` bps, `86400s`, `500 bps`, baseLevel `500`), deploy `IndexLevelConsumer`, record an initial `FORGE-5` checkpoint, save both indexes + consumer to `deployments/base-sepolia.json`, and update `docs/config.js`.
+   - Updated `scripts/demo.ts` with a `FORGE-3` isolation proof verifying `rebalanceCount == 0` and unchanged level/divisor across a `FORGE-5` rebalance in both `--local` and `baseSepolia` modes.
+4. **Dashboard upgrades (`docs/`):**
+   - Added `<select id="index-select">` index switcher backed by `cfg.indexes` and per-index snapshots (`FORGE-5` and `FORGE-3`).
+   - Added live price age formatting (`updated Xs/m/h/d ago`) with an amber `stale mock price` badge when age `> 3600s` (snapshot mode renders `snapshot`).
+   - Added live `LevelComputed` SVG sparkline (capped at latest 50 points, min/max labels, single-point note `"history builds as poke()/rebalances land on-chain"` when `< 2` points), kept separate from the `SIMULATED` 180-day chart.
+   - Added `IndexLevelConsumer` composability proof strip in live mode (hidden in snapshot mode).
+5. **Keyless Sourcify verification:** Enabled `sourcify: { enabled: true }` in `hardhat.config.ts` (keeping `etherscan` absent/keyless) and added `npm run verify:sourcify` (`scripts/verify-sourcify.ts`) verifying all 5 deployed contracts (`MockPriceFeed`, `IndexRegistry`, `IndexCalculator`, `RebalanceKeeper`, `IndexLevelConsumer`) without aborting on already-verified contracts.
+6. **Demo script & README upgrades:** Added `DEMO-SCRIPT.md` (≤2 min 7-shot Loom script, fallbacks, 251/272-char X post draft, submission checklist) and upgraded `README.md` with the composability section, judging-fit scope table, updated contract table, and demo-indexes table.
+
+### Pass-1 Verification Results
+- **`npm run compile`:** PASS — 7 Solidity files compiled cleanly with 0 errors and 0 warnings.
+- **`npm test`:** PASS — **29 / 29 passing** (+5 new tests: `KeeperAlreadySet`, `NotOwner` before keeper set, `IndexLevelConsumer` initial checkpoint, post-price-move checkpoint, and two-index isolation between `FORGE-5` and `FORGE-3`).
+- **`npm run demo:local`:** PASS — `FORGE-5` rebalance continuity (`512 wei`, post-rebalance drift `1 bps`) + `FORGE-3` isolation proof (`level = 593.752043` unchanged, `divisor = 1.000000` unchanged, `rebalanceCount = 0`).
+- **Dashboard (`docs/`):** `node --check docs/config.js docs/app.js` clean; local HTTP server (`python3 -m http.server 4173 --directory docs`) returned HTTP 200 for all 4 assets; exercised `docs/config.js` + `docs/app.js` in a Node VM with a mocked DOM to verify snapshot mode initial render (`FORGE-5`: level `1,082.50`, sparkline `<svg>`, hidden consumer strip, `snapshot` price age) and switcher transition to `FORGE-3` (level `593.75`, `rebalanceCount = 0`, single-point sparkline note, `NVDA`/`MSFT`/`AAPL` constituents).
+- **Compliance grep:** Re-run across `contracts/`, `docs/`, `README.md`, `DEMO-SCRIPT.md`, and `BUILD-NOTES.md` — zero hits outside Solidity `returns (` syntax, test names, and negated compliance disclaimers.
+- **Sourcify command (post-deploy):** `npm run verify:sourcify` (verifies the 5 deployed contracts; note `IPriceFeed` and `IIndexCalculator` are interfaces and need no on-chain verification).
+- **Deviations from brief:** None. (Prompt parenthetical noted "all 6 contracts (feed, registry, calculator, keeper, consumer; note interface needs none)" — the 5 concrete deployed contracts are verified by `scripts/verify-sourcify.ts` while both interfaces are noted as requiring no verification.)
+
+## 7. CRITERIA.md Items Deferred to Submission Phase
 
 All code, testing, and compliance requirements in `CRITERIA.md` are satisfied locally. The following external contest steps were intentionally not executed in this build run per instructions:
 - Live Base Sepolia deployment (awaiting funded testnet wallet).
