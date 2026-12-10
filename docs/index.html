@@ -67,8 +67,9 @@
         <span class="card-sub" id="sparkline-meta">Latest on-chain checkpoints (up to 50 points)</span>
       </div>
       <div id="live-sparkline-box" class="sparkline-box">
-        <span class="mono" style="color:var(--muted);">Loading level history…</span>
+        <span class="mono" style="color:var(--muted);">Loading history…</span>
       </div>
+      <div id="sparkline-diag" class="history-diag"></div>
     </section>
 
     <!-- Constituents Table -->
@@ -116,10 +117,11 @@
             </tr>
           </thead>
           <tbody id="rebalances-body">
-            <tr><td colspan="7" class="mono">Loading rebalance events…</td></tr>
+            <tr><td colspan="7" class="mono">Loading history…</td></tr>
           </tbody>
         </table>
       </div>
+      <div id="rebalances-diag" class="history-diag"></div>
     </section>
 
     <!-- Simulated Backtest Panel -->
@@ -205,8 +207,8 @@ await calculator.initialize(indexId);</pre>
     </footer>
   </main>
 
-  <script src="./config.js"></script>
+  <script src="./config.js?v=4"></script>
   <script src="https://cdn.jsdelivr.net/npm/ethers@6.13.4/dist/ethers.umd.min.js"></script>
-  <script src="./app.js"></script>
+  <script src="./app.js?v=4"></script>
 </body>
 </html>

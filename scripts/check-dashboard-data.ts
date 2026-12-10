@@ -64,12 +64,16 @@ function loadDashboardRuntime() {
 
   const windowObj: Record<string, any> = {
     ethers,
+    fetch: globalThis.fetch,
     __INDEXFORGE_DISABLE_AUTO_INIT__: true
   };
   const ctx = vm.createContext({
     window: windowObj,
     document: { getElementById: () => null },
     console,
+    fetch: globalThis.fetch,
+    encodeURIComponent,
+    Map,
     setTimeout,
     clearTimeout,
     Date,
@@ -321,7 +325,115 @@ async function main() {
   assert.strictEqual(f3.rebalancesError, null, `FORGE-3 rebalancesError not null: ${f3.rebalancesError}`);
   assert.strictEqual(f3.levelHistoryError, null, `FORGE-3 levelHistoryError not null: ${f3.levelHistoryError}`);
   assert.strictEqual(f3.rebalances.length, 0, "FORGE-3 should have 0 Rebalanced events");
-  console.log("[PASS] FORGE-3 dashboard path matches on-chain truth & direct contract reads");
+  assert.strictEqual(f3.levelHistory.length, 1, `FORGE-3 LevelComputed points expected 1, got ${f3.levelHistory.length}`);
+  console.log("[PASS] (a) RPC path: FORGE-5 & FORGE-3 match on-chain truth & direct contract reads");
+
+  // ---- (b) Blockscout fallback parser (live fetch) ----
+  console.log("\n--- (b) Blockscout fallback parser (live fetch) ---");
+  const [keeperBs, calcBs] = await Promise.all([
+    internals.fetchBlockscoutAddressLogs(cfg.contracts.keeper),
+    internals.fetchBlockscoutAddressLogs(cfg.contracts.calculator)
+  ]);
+  assert.strictEqual(keeperBs.ok, true, `Blockscout keeper logs fetch failed: ${keeperBs.error}`);
+  assert.strictEqual(calcBs.ok, true, `Blockscout calculator logs fetch failed: ${calcBs.error}`);
+
+  const bsF5Rebs = internals
+    .parseBlockscoutEventLogs(keeperBs.items, internals.KEEPER_ABI, "Rebalanced", 1)
+    .map(internals.mapRebalancedLog);
+  const bsF5Lvls = internals
+    .parseBlockscoutEventLogs(calcBs.items, internals.CALC_ABI, "LevelComputed", 1)
+    .map(internals.mapLevelComputedLog);
+  const bsF3Rebs = internals
+    .parseBlockscoutEventLogs(keeperBs.items, internals.KEEPER_ABI, "Rebalanced", 2)
+    .map(internals.mapRebalancedLog);
+  const bsF3Lvls = internals
+    .parseBlockscoutEventLogs(calcBs.items, internals.CALC_ABI, "LevelComputed", 2)
+    .map(internals.mapLevelComputedLog);
+
+  console.log("Blockscout FORGE-5 Rebalanced   :", bsF5Rebs.length, "events (pages:", keeperBs.pages + ")");
+  console.log("Blockscout FORGE-5 LevelComputed:", bsF5Lvls.length, "points (pages:", calcBs.pages + ")");
+  console.log("Blockscout FORGE-3 Rebalanced   :", bsF3Rebs.length, "events");
+  console.log("Blockscout FORGE-3 LevelComputed:", bsF3Lvls.length, "points");
+
+  assert.strictEqual(bsF5Rebs.length, f5RebsChrono.length, "Blockscout FORGE-5 Rebalanced count mismatch");
+  assert.deepStrictEqual(
+    Array.from(bsF5Rebs, (r: RebalanceRow) => r.txHash.toLowerCase()),
+    Array.from(f5RebsChrono, (r) => r.txHash.toLowerCase()),
+    "Blockscout FORGE-5 Rebalanced txHashes mismatch"
+  );
+  assert.deepStrictEqual(
+    Array.from(bsF5Rebs, (r: RebalanceRow) => r.trigger),
+    Array.from(f5RebsChrono, (r) => r.trigger),
+    "Blockscout FORGE-5 Rebalanced triggers mismatch"
+  );
+  assert.deepStrictEqual(
+    Array.from(bsF5Rebs, (r: RebalanceRow) => r.diffWei),
+    Array.from(f5RebsChrono, (r) => r.diffWei),
+    "Blockscout FORGE-5 Rebalanced diffWei mismatch"
+  );
+  assert.strictEqual(bsF5Lvls.length, f5.levelHistory.length, "Blockscout FORGE-5 LevelComputed count mismatch");
+  assert.strictEqual(bsF3Rebs.length, f3.rebalances.length, "Blockscout FORGE-3 Rebalanced count mismatch");
+  assert.strictEqual(bsF3Lvls.length, f3.levelHistory.length, "Blockscout FORGE-3 LevelComputed count mismatch");
+  console.log("[PASS] (b) Blockscout fallback parser matches RPC Rebalanced set & LevelComputed counts");
+
+  // ---- (c) Simulated RPC-empty case -> full history via Blockscout fallback ----
+  console.log("\n--- (c) Simulated RPC-empty case (stub RPC logs -> []) ---");
+  const coreForFallback = await internals.fetchCoreFromRpc(f5Res.rpcUrl, 1);
+  const fallbackHist = await internals.fetchHistoryWithFallback(
+    f5Res.rpcUrl,
+    1,
+    coreForFallback,
+    {
+      queryLogsFn: async () => ({ ok: true, logs: [], error: null })
+    }
+  );
+  const fbRebsChrono = fallbackHist.rebalances.slice().reverse();
+  console.log(
+    "Fallback Rebalanced   :",
+    fallbackHist.rebalances.length,
+    `(source: ${fallbackHist.rebalancesDiag.source}, diag: ${internals.formatHistoryDiag(fallbackHist.rebalancesDiag)})`
+  );
+  console.log(
+    "Fallback LevelComputed:",
+    fallbackHist.levelHistory.length,
+    `(source: ${fallbackHist.levelHistoryDiag.source}, diag: ${internals.formatHistoryDiag(fallbackHist.levelHistoryDiag)})`
+  );
+  console.log("Fallback Consumer tx  :", fallbackHist.consumerTxHash);
+
+  assert.strictEqual(fallbackHist.rebalancesError, null, `Fallback rebalancesError: ${fallbackHist.rebalancesError}`);
+  assert.strictEqual(fallbackHist.levelHistoryError, null, `Fallback levelHistoryError: ${fallbackHist.levelHistoryError}`);
+  assert.strictEqual(fallbackHist.rebalances.length, 2, "Fallback FORGE-5 Rebalanced expected 2");
+  assert.deepStrictEqual(
+    Array.from(fbRebsChrono, (r: RebalanceRow) => r.trigger),
+    ["DRIFT", "SCHEDULE"],
+    "Fallback triggers mismatch"
+  );
+  assert.deepStrictEqual(
+    Array.from(fbRebsChrono, (r: RebalanceRow) => r.diffWei),
+    ["512", "1193"],
+    "Fallback diffWei mismatch"
+  );
+  assert.strictEqual(fallbackHist.levelHistory.length, f5.levelHistory.length, "Fallback LevelComputed count mismatch");
+  assert.strictEqual(fallbackHist.rebalancesDiag.source, "Blockscout fallback", "Expected Blockscout fallback source");
+  assert.strictEqual(fallbackHist.levelHistoryDiag.source, "Blockscout fallback", "Expected Blockscout fallback source");
+  assert.ok(fallbackHist.consumerTxHash && fallbackHist.consumerTxHash.startsWith("0x"), "Fallback consumerTxHash missing");
+  console.log("[PASS] (c) Simulated RPC-empty case recovers full history via Blockscout fallback");
+
+  // ---- (d) Progressive render ordering: fetchCoreFromRpc has no history dependency ----
+  console.log("\n--- (d) Progressive render ordering (fetchCoreFromRpc) ---");
+  assert.strictEqual(typeof internals.fetchCoreFromRpc, "function", "fetchCoreFromRpc must be exported");
+  assert.strictEqual("rebalances" in coreForFallback, false, "Core object must not contain rebalances");
+  assert.strictEqual("levelHistory" in coreForFallback, false, "Core object must not contain levelHistory");
+  assert.strictEqual(coreForFallback.name, "FORGE-5", "Core name mismatch");
+  assert.strictEqual(coreForFallback.rebalanceCount, 2, "Core rebalanceCount mismatch");
+  assert.strictEqual(coreForFallback.initialized, true, "Core initialized flag expected true");
+  assert.strictEqual(
+    coreForFallback.consumerProof?.txHash,
+    null,
+    "Core consumerProof.txHash must be null before history phase"
+  );
+  console.log("Core fields verified: name=FORGE-5, rebalanceCount=2, initialized=true, no rebalances/levelHistory keys, consumerProof.txHash=null");
+  console.log("[PASS] (d) Progressive render ordering verified (core resolves without log queries)");
 
   console.log("\nALL DASHBOARD LIVE-DATA CHECKS PASSED.");
 }

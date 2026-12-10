@@ -6,6 +6,9 @@
   const LOG_CHUNK_SIZE = 190;
   const LOG_CHUNK_CONCURRENCY = 5;
   const RPC_TIMEOUT_MS = 20000;
+  const HISTORY_TIMEOUT_MS = 60000;
+  const BLOCKSCOUT_API_BASE = "https://base-sepolia.blockscout.com/api/v2";
+  const BLOCKSCOUT_MAX_PAGES = 5;
 
   const REGISTRY_ABI = [
     "function getIndex(uint256 indexId) view returns (tuple(string name, bytes32[] symbols, uint16[] weightsBps, uint32 rebalanceInterval, uint16 driftThresholdBps, uint256 baseLevel, address creator, uint64 createdAt))"
@@ -151,21 +154,59 @@
       .join("");
   }
 
-  function renderLiveSparkline(points, errorMsg) {
+  function formatHistoryDiag(diag) {
+    if (!diag) return "";
+    if (diag.source === "loading") return "Loading history…";
+    const countLabel = `${diag.count} event${diag.count === 1 ? "" : "s"}`;
+    if (diag.source === "snapshot") {
+      return `Source: snapshot · ${countLabel}`;
+    }
+    const parts = [`Source: ${diag.source}`, countLabel];
+    const details = [];
+    if (diag.rpcError) {
+      details.push(`RPC: ${diag.rpcError}`);
+    }
+    if (diag.blockscoutError) {
+      details.push(`Blockscout: ${diag.blockscoutError}`);
+    } else if (diag.rpcError && (diag.source === "Blockscout fallback" || diag.source === "RPC + Blockscout")) {
+      details.push("Blockscout: ok");
+    }
+    if (details.length > 0) {
+      parts.push(details.join("; "));
+    }
+    return parts.join(" · ");
+  }
+
+  function renderLiveSparkline(points, errorMsg, loading, diag) {
     const box = $("live-sparkline-box");
     const meta = $("sparkline-meta");
+    const diagEl = $("sparkline-diag");
 
-    if (errorMsg) {
-      meta.textContent = "History unavailable (RPC)";
+    if (diagEl) {
+      diagEl.textContent = formatHistoryDiag(diag);
+    }
+
+    if (loading) {
+      meta.textContent = "Loading history…";
       box.innerHTML = `
-        <span class="mono" style="color:var(--warn);font-size:0.84rem;">
-          History unavailable (RPC) — unable to load LevelComputed logs (see console)
+        <span class="mono" style="color:var(--muted);font-size:0.84rem;">
+          Loading history…
         </span>
       `;
       return;
     }
 
     const list = Array.isArray(points) ? points.slice(-50) : [];
+
+    if (list.length === 0 && errorMsg) {
+      meta.textContent = "History unavailable";
+      box.innerHTML = `
+        <span class="mono" style="color:var(--warn);font-size:0.84rem;">
+          History unavailable — unable to load LevelComputed logs (see diagnostics)
+        </span>
+      `;
+      return;
+    }
 
     if (list.length < 2) {
       meta.textContent = `${list.length} on-chain point${list.length === 1 ? "" : "s"}`;
@@ -217,6 +258,120 @@
     `;
   }
 
+  function renderLastRebalanceKpi(rebalanceCount, rebalances, loading) {
+    const lastRebWrap = $("kpi-last-reb-wrap");
+    const lastRebEl = $("kpi-last-reb");
+    if (!lastRebWrap || !lastRebEl) return;
+
+    if (Number(rebalanceCount) > 0) {
+      if (loading) {
+        lastRebEl.innerHTML = `<span style="color:var(--muted)">Loading history…</span>`;
+      } else if (rebalances && rebalances.length > 0) {
+        const latest = rebalances[0];
+        const txPart = latest.txHash
+          ? `<a href="${cfg.explorerUrl}/tx/${latest.txHash}" target="_blank" rel="noreferrer">${latest.txHash.slice(0, 10)}…</a>`
+          : `<span style="color:var(--muted)">snapshot</span>`;
+        lastRebEl.innerHTML = `${fmtTime(latest.timestamp)} · ${latest.trigger} · ${txPart}`;
+      } else {
+        lastRebEl.innerHTML = `<span style="color:var(--warn)">history unavailable (see diagnostics)</span>`;
+      }
+      lastRebWrap.style.display = "";
+    } else {
+      lastRebWrap.style.display = "none";
+      lastRebEl.textContent = "--";
+    }
+  }
+
+  function renderRebalanceTable(rebalances, rebalanceCount, rebalancesError, loading, diag) {
+    const tbody = $("rebalances-body");
+    const diagEl = $("rebalances-diag");
+    if (diagEl) {
+      diagEl.textContent = formatHistoryDiag(diag);
+    }
+    if (!tbody) return;
+
+    if (loading) {
+      tbody.innerHTML =
+        '<tr><td colspan="7" class="mono" style="color:var(--muted)">Loading history…</td></tr>';
+      return;
+    }
+
+    const list = Array.isArray(rebalances) ? rebalances : [];
+    const onChainCount = Number(rebalanceCount) || 0;
+
+    if (list.length > 0) {
+      tbody.innerHTML = list
+        .map((r) => {
+          const pillCls = r.trigger === "DRIFT" ? "pill-drift" : "pill-schedule";
+          const delta = fmtContinuityDelta(r.diffWei, r.levelBefore, r.levelAfter);
+          const deltaTitle = delta.title ? ` title="${delta.title}"` : "";
+          const txCell = r.txHash
+            ? `<a class="mono" href="${cfg.explorerUrl}/tx/${r.txHash}" target="_blank" rel="noreferrer">${r.txHash.slice(0, 10)}…</a>`
+            : `<span class="mono" style="color:var(--muted)">snapshot</span>`;
+          return `
+            <tr>
+              <td class="mono">${fmtTime(r.timestamp)}</td>
+              <td><span class="pill ${pillCls}">${r.trigger}</span></td>
+              <td class="num">${fmtFixed(r.levelBefore, 6)}</td>
+              <td class="num">${fmtFixed(r.levelAfter, 6)}</td>
+              <td class="num"${deltaTitle}>${delta.text}</td>
+              <td class="num">${fmtFixed(r.divisorBefore, 6)} → ${fmtFixed(r.divisorAfter, 6)}</td>
+              <td class="num">${txCell}</td>
+            </tr>
+          `;
+        })
+        .join("");
+      return;
+    }
+
+    if (onChainCount > 0) {
+      tbody.innerHTML =
+        `<tr><td colspan="7" class="mono" style="color:var(--warn)">History unavailable — on-chain count is ${onChainCount} but event sources returned none (see diagnostics).</td></tr>`;
+      return;
+    }
+
+    const anySourceOk = diag ? Boolean(diag.anySourceOk) : !rebalancesError;
+    if (anySourceOk && onChainCount === 0) {
+      tbody.innerHTML =
+        '<tr><td colspan="7" class="mono" style="color:var(--muted)">No on-chain rebalance events recorded yet.</td></tr>';
+    } else {
+      tbody.innerHTML =
+        '<tr><td colspan="7" class="mono" style="color:var(--warn)">History unavailable — event sources failed (see diagnostics).</td></tr>';
+    }
+  }
+
+  function renderHistoryPanels(historyState, coreData, isLive) {
+    const loading = Boolean(historyState && historyState.loading);
+    const rebalances = (historyState && historyState.rebalances) || [];
+    const levelHistory = (historyState && historyState.levelHistory) || [];
+    const rebalancesError = (historyState && historyState.rebalancesError) || null;
+    const levelHistoryError = (historyState && historyState.levelHistoryError) || null;
+
+    const rebDiag =
+      (historyState && historyState.rebalancesDiag) ||
+      (loading
+        ? { source: "loading", count: 0, rpcError: null, blockscoutError: null, anySourceOk: false }
+        : !isLive
+        ? { source: "snapshot", count: rebalances.length, rpcError: null, blockscoutError: null, anySourceOk: true }
+        : null);
+
+    const lvlDiag =
+      (historyState && historyState.levelHistoryDiag) ||
+      (loading
+        ? { source: "loading", count: 0, rpcError: null, blockscoutError: null, anySourceOk: false }
+        : !isLive
+        ? { source: "snapshot", count: levelHistory.length, rpcError: null, blockscoutError: null, anySourceOk: true }
+        : null);
+
+    renderLastRebalanceKpi(coreData.rebalanceCount, rebalances, loading);
+    renderLiveSparkline(levelHistory, levelHistoryError, loading, lvlDiag);
+    renderRebalanceTable(rebalances, coreData.rebalanceCount, rebalancesError, loading, rebDiag);
+
+    if (isLive && coreData.consumerProof && historyState && historyState.consumerTxHash) {
+      renderConsumerProof(true, Object.assign({}, coreData.consumerProof, { txHash: historyState.consumerTxHash }));
+    }
+  }
+
   function renderConsumerProof(isLive, consumerProof) {
     const strip = $("consumer-proof-strip");
     // Snapshot mode hides or fakes nothing — always hide in snapshot mode.
@@ -251,32 +406,11 @@
     $("kpi-reb-count").textContent = String(data.rebalanceCount);
     $("kpi-next-reb").textContent = fmtTime(data.nextRebalanceAt);
 
-    const lastRebWrap = $("kpi-last-reb-wrap");
-    const lastRebEl = $("kpi-last-reb");
-    if (lastRebWrap && lastRebEl) {
-      if (Number(data.rebalanceCount) > 0) {
-        if (data.rebalances && data.rebalances.length > 0) {
-          const latest = data.rebalances[0];
-          const txPart = latest.txHash
-            ? `<a href="${cfg.explorerUrl}/tx/${latest.txHash}" target="_blank" rel="noreferrer">${latest.txHash.slice(0, 10)}…</a>`
-            : `<span style="color:var(--muted)">snapshot</span>`;
-          lastRebEl.innerHTML = `${fmtTime(latest.timestamp)} · ${latest.trigger} · ${txPart}`;
-        } else {
-          lastRebEl.innerHTML = `<span style="color:var(--warn)">history unavailable (RPC)</span>`;
-        }
-        lastRebWrap.style.display = "";
-      } else {
-        lastRebWrap.style.display = "none";
-        lastRebEl.textContent = "--";
-      }
-    }
-
     $("kpi-keeper-status").textContent = data.upkeepNeeded ? "UPKEEP DUE" : "STANDING BY";
     $("kpi-keeper-status").style.color = data.upkeepNeeded ? "var(--warn)" : "var(--ok)";
     $("kpi-last-computed").textContent = fmtTime(data.lastComputedAt);
 
     renderConsumerProof(isLive, data.consumerProof || null);
-    renderLiveSparkline(data.levelHistory || [], data.levelHistoryError || null);
 
     // Constituents table
     const threshold = Number(data.driftThresholdBps) || 300;
@@ -320,36 +454,20 @@
       })
       .join("");
 
-    // Rebalance history table
-    if (data.rebalancesError) {
-      $("rebalances-body").innerHTML =
-        '<tr><td colspan="7" class="mono" style="color:var(--warn)">History unavailable (RPC) — unable to load Rebalanced logs (see console).</td></tr>';
-    } else if (!data.rebalances || data.rebalances.length === 0) {
-      $("rebalances-body").innerHTML =
-        '<tr><td colspan="7" class="mono" style="color:var(--muted)">No on-chain rebalance events recorded yet.</td></tr>';
-    } else {
-      $("rebalances-body").innerHTML = data.rebalances
-        .map((r) => {
-          const pillCls = r.trigger === "DRIFT" ? "pill-drift" : "pill-schedule";
-          const delta = fmtContinuityDelta(r.diffWei, r.levelBefore, r.levelAfter);
-          const deltaTitle = delta.title ? ` title="${delta.title}"` : "";
-          const txCell = r.txHash
-            ? `<a class="mono" href="${cfg.explorerUrl}/tx/${r.txHash}" target="_blank" rel="noreferrer">${r.txHash.slice(0, 10)}…</a>`
-            : `<span class="mono" style="color:var(--muted)">snapshot</span>`;
-          return `
-            <tr>
-              <td class="mono">${fmtTime(r.timestamp)}</td>
-              <td><span class="pill ${pillCls}">${r.trigger}</span></td>
-              <td class="num">${fmtFixed(r.levelBefore, 6)}</td>
-              <td class="num">${fmtFixed(r.levelAfter, 6)}</td>
-              <td class="num"${deltaTitle}>${delta.text}</td>
-              <td class="num">${fmtFixed(r.divisorBefore, 6)} → ${fmtFixed(r.divisorAfter, 6)}</td>
-              <td class="num">${txCell}</td>
-            </tr>
-          `;
-        })
-        .join("");
-    }
+    renderHistoryPanels(
+      {
+        loading: Boolean(data.historyLoading),
+        rebalances: data.rebalances || [],
+        rebalancesError: data.rebalancesError || null,
+        rebalancesDiag: data.rebalancesDiag || null,
+        levelHistory: data.levelHistory || [],
+        levelHistoryError: data.levelHistoryError || null,
+        levelHistoryDiag: data.levelHistoryDiag || null,
+        consumerTxHash: data.consumerProof ? data.consumerProof.txHash : null
+      },
+      data,
+      isLive
+    );
   }
 
   function sortLogsChrono(logs) {
@@ -434,7 +552,149 @@
     }
   }
 
-  async function fetchLiveFromRpc(rpcUrl, indexId) {
+  function mergeAndDedupeLogs(rpcLogs, bsLogs) {
+    const map = new Map();
+    const add = (ev) => {
+      if (!ev) return;
+      const key = `${String(ev.transactionHash || "").toLowerCase()}:${Number(ev.index || 0)}`;
+      if (!map.has(key)) map.set(key, ev);
+    };
+    for (const ev of rpcLogs || []) add(ev);
+    for (const ev of bsLogs || []) add(ev);
+    return sortLogsChrono(Array.from(map.values()));
+  }
+
+  async function fetchBlockscoutAddressLogs(address, fetchFn) {
+    const doFetch = fetchFn || (typeof window !== "undefined" && window.fetch) || (typeof fetch !== "undefined" ? fetch : null);
+    if (!doFetch) {
+      return { ok: false, items: [], pages: 0, error: "fetch unavailable" };
+    }
+    const baseUrl = `${BLOCKSCOUT_API_BASE}/addresses/${address}/logs`;
+    const items = [];
+    let nextParams = null;
+    let pages = 0;
+
+    try {
+      while (pages < BLOCKSCOUT_MAX_PAGES) {
+        let url = baseUrl;
+        if (nextParams && typeof nextParams === "object") {
+          const qs = Object.entries(nextParams)
+            .filter(([, v]) => v !== null && v !== undefined)
+            .map(([k, v]) => `${encodeURIComponent(k)}=${encodeURIComponent(String(v))}`)
+            .join("&");
+          if (qs) url = `${baseUrl}?${qs}`;
+        }
+        const resp = await doFetch(url, { headers: { Accept: "application/json" } });
+        if (!resp.ok) {
+          return { ok: false, items, pages, error: `HTTP ${resp.status}` };
+        }
+        const json = await resp.json();
+        pages++;
+        if (Array.isArray(json.items)) {
+          for (const it of json.items) items.push(it);
+        }
+        if (json.next_page_params && typeof json.next_page_params === "object") {
+          nextParams = json.next_page_params;
+        } else {
+          break;
+        }
+      }
+      return { ok: true, items, pages, error: null };
+    } catch (err) {
+      const msg = (err && (err.shortMessage || err.message)) || String(err);
+      return { ok: false, items, pages, error: msg };
+    }
+  }
+
+  function parseBlockscoutEventLogs(items, abi, eventName, indexId) {
+    const iface = new window.ethers.Interface(abi);
+    const evFrag = iface.getEvent(eventName);
+    const topic0 = evFrag.topicHash.toLowerCase();
+    const topic1 = window.ethers.zeroPadValue(window.ethers.toBeHex(BigInt(indexId)), 32).toLowerCase();
+    const matched = [];
+
+    for (const item of items || []) {
+      const rawTopics = Array.isArray(item.topics)
+        ? item.topics.filter((t) => typeof t === "string" && t.length > 0)
+        : [];
+      if (rawTopics.length < 2) continue;
+      if (rawTopics[0].toLowerCase() !== topic0) continue;
+      if (rawTopics[1].toLowerCase() !== topic1) continue;
+
+      let parsed;
+      try {
+        parsed = iface.parseLog({ topics: rawTopics, data: item.data || "0x" });
+      } catch (parseErr) {
+        console.warn(`[IndexForge] Blockscout parseLog failed for ${eventName}:`, parseErr);
+        continue;
+      }
+      if (!parsed) continue;
+
+      // Cross-check decoded params against raw parseLog for Rebalanced (never trust Blockscout decoded blindly)
+      if (eventName === "Rebalanced" && item.decoded && Array.isArray(item.decoded.parameters)) {
+        const paramMap = {};
+        for (const p of item.decoded.parameters) {
+          if (p && p.name) paramMap[p.name] = String(p.value);
+        }
+        const rawLb = parsed.args.levelBefore.toString();
+        const rawLa = parsed.args.levelAfter.toString();
+        if (
+          (paramMap.levelBefore !== undefined && paramMap.levelBefore !== rawLb) ||
+          (paramMap.levelAfter !== undefined && paramMap.levelAfter !== rawLa)
+        ) {
+          console.warn(
+            `[IndexForge] Blockscout decoded mismatch on tx ${item.transaction_hash}; using raw parseLog values`
+          );
+        }
+      }
+
+      matched.push({
+        blockNumber: Number(item.block_number),
+        index: Number(item.index || 0),
+        transactionHash: item.transaction_hash,
+        args: parsed.args
+      });
+    }
+
+    return sortLogsChrono(matched);
+  }
+
+  function mapRebalancedLog(ev) {
+    const lb = ev.args.levelBefore;
+    const la = ev.args.levelAfter;
+    const diffWei = la >= lb ? la - lb : lb - la;
+    return {
+      blockNumber: Number(ev.blockNumber),
+      timestamp: Number(ev.args.timestamp),
+      trigger: Number(ev.args.trigger) === 0 ? "SCHEDULE" : "DRIFT",
+      levelBefore: window.ethers.formatUnits(lb, 18),
+      levelAfter: window.ethers.formatUnits(la, 18),
+      diffWei: diffWei.toString(),
+      divisorBefore: window.ethers.formatUnits(ev.args.divisorBefore, 18),
+      divisorAfter: window.ethers.formatUnits(ev.args.divisorAfter, 18),
+      txHash: ev.transactionHash
+    };
+  }
+
+  function mapLevelComputedLog(ev) {
+    return {
+      blockNumber: Number(ev.blockNumber),
+      timestamp: Number(ev.args.timestamp),
+      level: Number(window.ethers.formatUnits(ev.args.level, 18))
+    };
+  }
+
+  function buildSourceLabel(rpcLogsLen, bsLogsLen, rpcOk, bsOk) {
+    if (rpcLogsLen > 0 && bsLogsLen > 0) return "RPC + Blockscout";
+    if (rpcLogsLen > 0) return "RPC";
+    if (bsLogsLen > 0) return "Blockscout fallback";
+    if (rpcOk && bsOk) return "RPC + Blockscout";
+    if (rpcOk) return "RPC";
+    if (bsOk) return "Blockscout fallback";
+    return "none";
+  }
+
+  async function fetchCoreFromRpc(rpcUrl, indexId) {
     const provider = new window.ethers.JsonRpcProvider(rpcUrl, cfg.chainId, {
       staticNetwork: true
     });
@@ -468,60 +728,6 @@
       updatedAt: Number(priceResults[i][1])
     }));
 
-    const fromBlock = cfg.deployBlock > 0 ? cfg.deployBlock : 0;
-
-    let rebalances = [];
-    let rebalancesError = null;
-    try {
-      const filter = keeper.filters.Rebalanced(id);
-      const res = await queryLogsSafe(keeper, filter, fromBlock, provider, `Rebalanced(#${indexId})`);
-      if (!res.ok) {
-        rebalancesError = res.error || "RPC log query failed";
-      } else {
-        rebalances = res.logs
-          .slice()
-          .reverse()
-          .map((ev) => {
-            const lb = ev.args.levelBefore;
-            const la = ev.args.levelAfter;
-            const diffWei = la >= lb ? la - lb : lb - la;
-            return {
-              blockNumber: ev.blockNumber,
-              timestamp: Number(ev.args.timestamp),
-              trigger: Number(ev.args.trigger) === 0 ? "SCHEDULE" : "DRIFT",
-              levelBefore: window.ethers.formatUnits(lb, 18),
-              levelAfter: window.ethers.formatUnits(la, 18),
-              diffWei: diffWei.toString(),
-              divisorBefore: window.ethers.formatUnits(ev.args.divisorBefore, 18),
-              divisorAfter: window.ethers.formatUnits(ev.args.divisorAfter, 18),
-              txHash: ev.transactionHash
-            };
-          });
-      }
-    } catch (err) {
-      rebalancesError = (err && (err.shortMessage || err.message)) || String(err);
-      console.error(`[IndexForge] Rebalanced(#${indexId}) query error:`, err);
-    }
-
-    let levelHistory = [];
-    let levelHistoryError = null;
-    try {
-      const lcFilter = calc.filters.LevelComputed(id);
-      const lcRes = await queryLogsSafe(calc, lcFilter, fromBlock, provider, `LevelComputed(#${indexId})`);
-      if (!lcRes.ok) {
-        levelHistoryError = lcRes.error || "RPC log query failed";
-      } else {
-        levelHistory = lcRes.logs.slice(-50).map((ev) => ({
-          blockNumber: ev.blockNumber,
-          timestamp: Number(ev.args.timestamp),
-          level: Number(window.ethers.formatUnits(ev.args.level, 18))
-        }));
-      }
-    } catch (err) {
-      levelHistoryError = (err && (err.shortMessage || err.message)) || String(err);
-      console.error(`[IndexForge] LevelComputed(#${indexId}) query error:`, err);
-    }
-
     let consumerProof = null;
     if (cfg.contracts.consumer && cfg.contracts.consumer !== ZERO_ADDR) {
       try {
@@ -532,27 +738,12 @@
         ]);
         const countNum = Number(cpCount);
         if (countNum > 0) {
-          let txHash = null;
-          try {
-            const cpRes = await queryLogsSafe(
-              consumer,
-              consumer.filters.CheckpointRecorded(id),
-              fromBlock,
-              provider,
-              `CheckpointRecorded(#${indexId})`
-            );
-            if (cpRes.ok && cpRes.logs.length > 0) {
-              txHash = cpRes.logs[cpRes.logs.length - 1].transactionHash;
-            }
-          } catch (cpErr) {
-            console.warn(`[IndexForge] CheckpointRecorded(#${indexId}) lookup failed:`, cpErr);
-          }
           consumerProof = {
             count: countNum,
             level: window.ethers.formatUnits(latestCp.level, 18),
             driftBps: Number(latestCp.driftBps),
             timestamp: Number(latestCp.timestamp),
-            txHash
+            txHash: null
           };
         }
       } catch (err) {
@@ -567,6 +758,7 @@
       level: window.ethers.formatUnits(levelWad, 18),
       divisor: window.ethers.formatUnits(state.divisor, 18),
       lastComputedAt: Number(state.lastComputedAt),
+      initialized: Boolean(state.initialized),
       rebalanceInterval: Number(indexCfg.rebalanceInterval),
       driftThresholdBps: Number(indexCfg.driftThresholdBps),
       rebalanceCount: Number(rebCount),
@@ -574,12 +766,148 @@
       maxDriftBps: Number(maxDrift),
       upkeepNeeded: Boolean(due),
       constituents,
-      rebalances,
-      rebalancesError,
-      levelHistory,
-      levelHistoryError,
       consumerProof
     };
+  }
+
+  async function fetchHistoryWithFallback(rpcUrl, indexId, coreData, opts) {
+    const options = opts || {};
+    const doQueryLogs = options.queryLogsFn || queryLogsSafe;
+    const fetchFn = options.fetchFn || null;
+    const provider = new window.ethers.JsonRpcProvider(rpcUrl, cfg.chainId, {
+      staticNetwork: true
+    });
+    const calc = new window.ethers.Contract(cfg.contracts.calculator, CALC_ABI, provider);
+    const keeper = new window.ethers.Contract(cfg.contracts.keeper, KEEPER_ABI, provider);
+    const consumer =
+      cfg.contracts.consumer && cfg.contracts.consumer !== ZERO_ADDR
+        ? new window.ethers.Contract(cfg.contracts.consumer, CONSUMER_ABI, provider)
+        : null;
+
+    const id = BigInt(indexId);
+    const fromBlock = cfg.deployBlock > 0 ? cfg.deployBlock : 0;
+    const hasConsumerCp = Boolean(coreData && coreData.consumerProof && coreData.consumerProof.count > 0);
+
+    // Phase 1: RPC log queries in parallel
+    const [rebRpc, lvlRpc, cpRpc] = await Promise.all([
+      doQueryLogs(keeper, keeper.filters.Rebalanced(id), fromBlock, provider, `Rebalanced(#${indexId})`).catch(
+        (err) => ({ ok: false, logs: [], error: (err && (err.shortMessage || err.message)) || String(err) })
+      ),
+      doQueryLogs(calc, calc.filters.LevelComputed(id), fromBlock, provider, `LevelComputed(#${indexId})`).catch(
+        (err) => ({ ok: false, logs: [], error: (err && (err.shortMessage || err.message)) || String(err) })
+      ),
+      hasConsumerCp && consumer
+        ? doQueryLogs(
+            consumer,
+            consumer.filters.CheckpointRecorded(id),
+            fromBlock,
+            provider,
+            `CheckpointRecorded(#${indexId})`
+          ).catch((err) => ({
+            ok: false,
+            logs: [],
+            error: (err && (err.shortMessage || err.message)) || String(err)
+          }))
+        : Promise.resolve({ ok: true, logs: [], error: null })
+    ]);
+
+    const onChainRebCount = Number((coreData && coreData.rebalanceCount) || 0);
+    const isInitialized = coreData && coreData.initialized !== undefined ? Boolean(coreData.initialized) : true;
+
+    const needRebFallback = !rebRpc.ok || (rebRpc.logs.length === 0 && onChainRebCount > 0);
+    const needLvlFallback = !lvlRpc.ok || (lvlRpc.logs.length === 0 && isInitialized);
+    const needCpFallback = hasConsumerCp && (!cpRpc.ok || cpRpc.logs.length === 0);
+
+    // Phase 2: Blockscout fallback only when needed
+    const [rebBsRaw, lvlBsRaw, cpBsRaw] = await Promise.all([
+      needRebFallback ? fetchBlockscoutAddressLogs(cfg.contracts.keeper, fetchFn) : Promise.resolve(null),
+      needLvlFallback ? fetchBlockscoutAddressLogs(cfg.contracts.calculator, fetchFn) : Promise.resolve(null),
+      needCpFallback && consumer
+        ? fetchBlockscoutAddressLogs(cfg.contracts.consumer, fetchFn)
+        : Promise.resolve(null)
+    ]);
+
+    const rebBsLogs =
+      rebBsRaw && rebBsRaw.ok
+        ? parseBlockscoutEventLogs(rebBsRaw.items, KEEPER_ABI, "Rebalanced", indexId)
+        : [];
+    const lvlBsLogs =
+      lvlBsRaw && lvlBsRaw.ok
+        ? parseBlockscoutEventLogs(lvlBsRaw.items, CALC_ABI, "LevelComputed", indexId)
+        : [];
+    const cpBsLogs =
+      cpBsRaw && cpBsRaw.ok
+        ? parseBlockscoutEventLogs(cpBsRaw.items, CONSUMER_ABI, "CheckpointRecorded", indexId)
+        : [];
+
+    const mergedRebLogs = mergeAndDedupeLogs(rebRpc.logs, rebBsLogs);
+    const mergedLvlLogs = mergeAndDedupeLogs(lvlRpc.logs, lvlBsLogs);
+    const mergedCpLogs = mergeAndDedupeLogs(cpRpc.logs, cpBsLogs);
+
+    const rebBsOk = Boolean(rebBsRaw && rebBsRaw.ok);
+    const lvlBsOk = Boolean(lvlBsRaw && lvlBsRaw.ok);
+
+    const rebAnyOk = Boolean(rebRpc.ok || rebBsOk);
+    const lvlAnyOk = Boolean(lvlRpc.ok || lvlBsOk);
+
+    const rebalances = mergedRebLogs.slice().reverse().map(mapRebalancedLog);
+    const levelHistory = mergedLvlLogs.slice(-50).map(mapLevelComputedLog);
+    const consumerTxHash =
+      mergedCpLogs.length > 0 ? mergedCpLogs[mergedCpLogs.length - 1].transactionHash : null;
+
+    const rebalancesDiag = {
+      source: buildSourceLabel(rebRpc.logs.length, rebBsLogs.length, rebRpc.ok, rebBsOk),
+      count: rebalances.length,
+      rpcError: rebRpc.error || (needRebFallback && rebRpc.ok && rebRpc.logs.length === 0 ? "0 logs returned" : null),
+      blockscoutError: rebBsRaw && !rebBsRaw.ok ? rebBsRaw.error : null,
+      anySourceOk: rebAnyOk
+    };
+
+    const levelHistoryDiag = {
+      source: buildSourceLabel(lvlRpc.logs.length, lvlBsLogs.length, lvlRpc.ok, lvlBsOk),
+      count: levelHistory.length,
+      rpcError: lvlRpc.error || (needLvlFallback && lvlRpc.ok && lvlRpc.logs.length === 0 ? "0 logs returned" : null),
+      blockscoutError: lvlBsRaw && !lvlBsRaw.ok ? lvlBsRaw.error : null,
+      anySourceOk: lvlAnyOk
+    };
+
+    const rebalancesError =
+      rebalances.length === 0 && (onChainRebCount > 0 || !rebAnyOk)
+        ? rebalancesDiag.rpcError || rebalancesDiag.blockscoutError || "no events returned"
+        : null;
+
+    const levelHistoryError =
+      levelHistory.length === 0 && (isInitialized || !lvlAnyOk)
+        ? levelHistoryDiag.rpcError || levelHistoryDiag.blockscoutError || "no events returned"
+        : null;
+
+    return {
+      loading: false,
+      rebalances,
+      rebalancesError,
+      rebalancesDiag,
+      levelHistory,
+      levelHistoryError,
+      levelHistoryDiag,
+      consumerTxHash
+    };
+  }
+
+  async function fetchLiveFromRpc(rpcUrl, indexId, opts) {
+    const core = await fetchCoreFromRpc(rpcUrl, indexId);
+    const hist = await fetchHistoryWithFallback(rpcUrl, indexId, core, opts);
+    const consumerProof = core.consumerProof
+      ? Object.assign({}, core.consumerProof, { txHash: hist.consumerTxHash || core.consumerProof.txHash })
+      : null;
+    return Object.assign({}, core, {
+      consumerProof,
+      rebalances: hist.rebalances,
+      rebalancesError: hist.rebalancesError,
+      rebalancesDiag: hist.rebalancesDiag,
+      levelHistory: hist.levelHistory,
+      levelHistoryError: hist.levelHistoryError,
+      levelHistoryDiag: hist.levelHistoryDiag
+    });
   }
 
   async function loadChainData(indexId) {
@@ -600,46 +928,84 @@
       ? [activeRpcUrl, ...cfg.rpcUrls.filter((u) => u !== activeRpcUrl)]
       : cfg.rpcUrls;
 
-    let bestPartial = null;
+    let core = null;
+    let chosenRpc = null;
     for (const rpc of rpcs) {
       let timerId = null;
       try {
-        const live = await Promise.race([
-          fetchLiveFromRpc(rpc, indexId),
+        core = await Promise.race([
+          fetchCoreFromRpc(rpc, indexId),
           new Promise((_, reject) => {
             timerId = setTimeout(() => reject(new Error("RPC timeout")), RPC_TIMEOUT_MS);
           })
         ]);
         if (timerId) clearTimeout(timerId);
         if (seq !== loadSeq) return;
-
-        // If core state succeeded and event logs succeeded, render immediately.
-        if (!live.rebalancesError && !live.levelHistoryError) {
-          activeRpcUrl = rpc;
-          setStatus(true, "Live · Base Sepolia");
-          renderDashboard(live, true);
-          return;
-        }
-        // Keep partial live result in case all RPCs fail log queries, and try next RPC for full history.
-        if (!bestPartial) bestPartial = { rpc, live };
-        console.warn(`[IndexForge] RPC ${rpc} returned state for #${indexId} but had log errors; trying next RPC`);
+        chosenRpc = rpc;
+        break;
       } catch (err) {
         if (timerId) clearTimeout(timerId);
         const msg = (err && (err.shortMessage || err.message)) || String(err);
-        console.warn(`[IndexForge] RPC ${rpc} failed for #${indexId}: ${msg}`);
+        console.warn(`[IndexForge] RPC ${rpc} core fetch failed for #${indexId}: ${msg}`);
       }
     }
 
     if (seq !== loadSeq) return;
-    if (bestPartial) {
-      activeRpcUrl = bestPartial.rpc;
-      setStatus(true, "Live · Base Sepolia");
-      renderDashboard(bestPartial.live, true);
+    if (!core || !chosenRpc) {
+      setStatus(false, "Snapshot / RPC unreachable");
+      renderDashboard(getSnapshotForIndex(indexId), false);
       return;
     }
 
-    setStatus(false, "Snapshot / RPC unreachable");
-    renderDashboard(getSnapshotForIndex(indexId), false);
+    // Phase 1: Immediately render core state with history in loading state
+    activeRpcUrl = chosenRpc;
+    setStatus(true, "Live · Base Sepolia");
+    renderDashboard(Object.assign({}, core, { historyLoading: true }), true);
+
+    // Phase 2: Load history progressively under its own 60s budget
+    let histTimerId = null;
+    try {
+      const hist = await Promise.race([
+        fetchHistoryWithFallback(chosenRpc, indexId, core),
+        new Promise((_, reject) => {
+          histTimerId = setTimeout(() => reject(new Error("History timeout (60s)")), HISTORY_TIMEOUT_MS);
+        })
+      ]);
+      if (histTimerId) clearTimeout(histTimerId);
+      if (seq !== loadSeq) return;
+      renderHistoryPanels(hist, core, true);
+    } catch (histErr) {
+      if (histTimerId) clearTimeout(histTimerId);
+      if (seq !== loadSeq) return;
+      const msg = (histErr && (histErr.shortMessage || histErr.message)) || String(histErr);
+      console.error(`[IndexForge] History load failed for #${indexId}: ${msg}`);
+      renderHistoryPanels(
+        {
+          loading: false,
+          rebalances: [],
+          rebalancesError: msg,
+          rebalancesDiag: {
+            source: "none",
+            count: 0,
+            rpcError: msg,
+            blockscoutError: null,
+            anySourceOk: false
+          },
+          levelHistory: [],
+          levelHistoryError: msg,
+          levelHistoryDiag: {
+            source: "none",
+            count: 0,
+            rpcError: msg,
+            blockscoutError: null,
+            anySourceOk: false
+          },
+          consumerTxHash: null
+        },
+        core,
+        true
+      );
+    }
   }
 
   // Deterministic PRNG (Mulberry32) for 180-day simulated methodology illustration
@@ -810,14 +1176,25 @@
     LOG_CHUNK_SIZE,
     LOG_CHUNK_CONCURRENCY,
     RPC_TIMEOUT_MS,
+    HISTORY_TIMEOUT_MS,
+    BLOCKSCOUT_API_BASE,
+    BLOCKSCOUT_MAX_PAGES,
     REGISTRY_ABI,
     FEED_ABI,
     CALC_ABI,
     KEEPER_ABI,
     CONSUMER_ABI,
     queryLogsSafe,
+    fetchBlockscoutAddressLogs,
+    parseBlockscoutEventLogs,
+    mapRebalancedLog,
+    mapLevelComputedLog,
+    fetchCoreFromRpc,
+    fetchHistoryWithFallback,
     fetchLiveFromRpc,
-    renderDashboard
+    renderDashboard,
+    renderHistoryPanels,
+    formatHistoryDiag
   };
 
   if (!window.__INDEXFORGE_DISABLE_AUTO_INIT__) {

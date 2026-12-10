@@ -189,6 +189,14 @@ a:hover {
   text-align: right;
 }
 
+.history-diag {
+  margin-top: 0.55rem;
+  font-family: var(--mono);
+  font-size: 0.74rem;
+  color: var(--muted);
+  word-break: break-word;
+}
+
 .badge-stale {
   display: inline-block;
   margin-left: 0.4rem;

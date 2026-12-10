@@ -217,3 +217,95 @@ ALL DASHBOARD LIVE-DATA CHECKS PASSED.
 - **Local HTTP serve:** `index.html`, `style.css`, `config.js`, `app.js` all returned HTTP 200.
 - **Compliance grep:** Clean — zero hits in `docs/` outside Solidity ABI `returns (` syntax and negated compliance disclaimers.
 
+## 10. Polish Pass 4 Changes & Verification (Dashboard History Resilience)
+
+### Context & Honest Diagnostic Note
+- Node-side verification (`npm run check:dashboard`, `ethers` 6.13.4 full-range `queryFilter`, browser-header `curl` to `publicnode`) all returned the expected on-chain logs (`2` `Rebalanced` and `5` `LevelComputed` for FORGE-5; `0` / `1` for FORGE-3).
+- However, in real Chromium browser checks (3 separate runs, waits up to 90s), live KPIs and constituents rendered correctly while Rebalance History showed the empty state and Level History showed 0 points. Because console access was unavailable in the verification browser, the exact browser-side RPC failure mode could not be observed directly. Rather than guessing, Pass 4 resolves this architecturally via progressive loading, a dual-source Blockscout v2 fallback, and visible per-panel diagnostics.
+
+### Architectural Changes
+1. **Progressive history loading (`docs/app.js`):**
+   - Split `fetchLiveFromRpc` into `fetchCoreFromRpc` (pure `eth_calls` only — config, level, weights, drift, state, counts, prices, consumer `latestCheckpoint`, rendered immediately under the 20s `RPC_TIMEOUT_MS` race) and `fetchHistoryWithFallback` (runs after core render under its own 60s `HISTORY_TIMEOUT_MS` budget, updating only the history panels, Last-rebalance KPI, and consumer checkpoint tx link).
+   - While history loads, panels display `"Loading history…"` (distinct from empty and error states). History failures never block, delay, or overwrite core rendering, and index switching cancels/ignores stale history loads via `loadSeq`.
+2. **Blockscout v2 fallback source (`docs/app.js`):**
+   - If RPC log queries error, time out, or return `0` `Rebalanced` logs while `rebalanceCount > 0` (or `0` `LevelComputed` while `initialized == true`, or missing consumer checkpoint tx when `checkpointCount > 0`), the dashboard fetches `https://base-sepolia.blockscout.com/api/v2/addresses/{address}/logs` (following `next_page_params`, capped at `BLOCKSCOUT_MAX_PAGES = 5`).
+   - Filters by `topic0` + `indexId` topic, decodes raw `topics` + `data` via `ethers.Interface.parseLog` (cross-checking `levelBefore`/`levelAfter` against Blockscout's decoded params rather than trusting them blindly), merges with any RPC logs, dedupes by `txHash:logIndex`, and sorts chronologically.
+3. **Visible diagnostics & strict empty-state gating (`docs/index.html`, `docs/style.css`, `docs/app.js`):**
+   - Added muted `.history-diag` lines (`#sparkline-diag`, `#rebalances-diag`) beneath both history panels reporting source (`RPC`, `Blockscout fallback`, `RPC + Blockscout`, `snapshot`, or `none`), event count, and error summaries when any source fails.
+   - `"No on-chain rebalance events recorded yet."` now renders **only** when at least one source completed successfully with zero events **and** `rebalanceCount == 0`. When `rebalanceCount > 0` and no source returns events, the table renders `"History unavailable — on-chain count is N but event sources returned none (see diagnostics)."`
+4. **Cache-busting (`docs/index.html`):**
+   - Updated script tags to `./config.js?v=4` and `./app.js?v=4` to bypass GitHub Pages' `max-age=600` cache. **Convention:** bump `?v=N` in `docs/index.html` on every future edit to `docs/config.js` or `docs/app.js`.
+5. **Extended `check:dashboard` (`scripts/check-dashboard-data.ts`):**
+   - Added assertions covering (a) RPC path, (b) live Blockscout fallback parser parity, (c) simulated RPC-empty stub recovering full history via Blockscout fallback, and (d) progressive render ordering (`fetchCoreFromRpc` resolving without log queries or history keys).
+
+### Pass-4 Verification Results
+
+#### `npm run check:dashboard` (live Base Sepolia + Blockscout v2)
+```text
+> indexforge@1.0.0 check:dashboard
+> ts-node scripts/check-dashboard-data.ts
+
+=== IndexForge Dashboard Live Data Verification ===
+Source         : imported directly from docs/config.js + docs/app.js via Node VM
+RPC list       : https://base-sepolia-rpc.publicnode.com, https://sepolia.base.org
+Deploy block   : 69824124
+Log chunk size : 190 blocks (must be <= 190)
+
+--- FORGE-5 (indexId = 1) via https://base-sepolia-rpc.publicnode.com ---
+Name           : FORGE-5
+Level          : 1097.222456287864098948 (direct: 1097.222456287864098948)
+Base level     : 1000.0
+Divisor        : 0.911392210639956955 (direct: 0.911392210639956955)
+Max drift (bps): 1 (direct: 1)
+Rebalance count: 2 (direct: 2)
+Upkeep due     : false (direct: false)
+Rebalanced logs: 2 (error: null)
+LevelComputed  : 5 points (error: null)
+Consumer proof : checkpoint #2, level=1097.222456287864098948, tx=0x7028e80053d3b8f21c2a1103c0ffe2924e19498fc9195690625a6256e7b715ae
+  Rebalance #1: trigger=DRIFT diffWei=512 block=69824207 tx=0xeeb3c93300a54e812333ab986e7c123cf16f7fca330973602556cb152ef6c739
+  Rebalance #2: trigger=SCHEDULE diffWei=1193 block=69842749 tx=0x4da64c5871f9663ffcdbcef669ef683ab06ddedfbad683e6eb6d2f3dd62fe80c
+[PASS] FORGE-5 dashboard path matches on-chain truth & direct contract reads
+
+--- FORGE-3 (indexId = 2) via https://base-sepolia-rpc.publicnode.com ---
+Name           : FORGE-3
+Base level     : 500.0 (direct: 500.0)
+Level          : 482.499999999999999733 (direct: 482.499999999999999733)
+Divisor        : 1.0 (direct: 1.0)
+Threshold (bps): 500 (direct: 500)
+Max drift (bps): 1306 (direct: 1306)
+Rebalance count: 0 (direct: 0)
+Upkeep due     : true (direct: true)
+Symbols        : NVDA/MSFT/AAPL (direct: NVDA/MSFT/AAPL)
+Target weights : 4000/3500/2500 (direct: 4000/3500/2500)
+Current weights: 2694/4715/2590 (direct: 2694/4715/2590)
+Rebalanced logs: 0 (error: null)
+LevelComputed  : 1 points (error: null)
+[PASS] (a) RPC path: FORGE-5 & FORGE-3 match on-chain truth & direct contract reads
+
+--- (b) Blockscout fallback parser (live fetch) ---
+Blockscout FORGE-5 Rebalanced   : 2 events (pages: 1)
+Blockscout FORGE-5 LevelComputed: 5 points (pages: 1)
+Blockscout FORGE-3 Rebalanced   : 0 events
+Blockscout FORGE-3 LevelComputed: 1 points
+[PASS] (b) Blockscout fallback parser matches RPC Rebalanced set & LevelComputed counts
+
+--- (c) Simulated RPC-empty case (stub RPC logs -> []) ---
+Fallback Rebalanced   : 2 (source: Blockscout fallback, diag: Source: Blockscout fallback · 2 events · RPC: 0 logs returned; Blockscout: ok)
+Fallback LevelComputed: 5 (source: Blockscout fallback, diag: Source: Blockscout fallback · 5 events · RPC: 0 logs returned; Blockscout: ok)
+Fallback Consumer tx  : 0x7028e80053d3b8f21c2a1103c0ffe2924e19498fc9195690625a6256e7b715ae
+[PASS] (c) Simulated RPC-empty case recovers full history via Blockscout fallback
+
+--- (d) Progressive render ordering (fetchCoreFromRpc) ---
+Core fields verified: name=FORGE-5, rebalanceCount=2, initialized=true, no rebalances/levelHistory keys, consumerProof.txHash=null
+[PASS] (d) Progressive render ordering verified (core resolves without log queries)
+
+ALL DASHBOARD LIVE-DATA CHECKS PASSED.
+```
+
+- **`npm test`:** PASS — **29 / 29 passing**.
+- **Syntax check:** `node --check docs/app.js docs/config.js` — PASS.
+- **Local HTTP serve:** `/`, `/style.css`, `/config.js?v=4`, `/app.js?v=4` all returned HTTP 200.
+- **Node VM DOM checks:** Snapshot fallback renders snapshot rows + SVG sparkline + `"Source: snapshot"` diagnostics; progressive loading state renders `"Loading history…"`; `rebalanceCount > 0` with zero events renders `"History unavailable — on-chain count is 2..."` instead of empty state; `rebalanceCount == 0` with ok source renders `"No on-chain rebalance events recorded yet."`.
+- **Compliance grep:** Clean — zero hits outside JS `return`, Solidity ABI `returns (`, and negated compliance disclaimers.
+
+
