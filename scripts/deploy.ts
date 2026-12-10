@@ -18,6 +18,20 @@ const FORGE3_CONSTITUENTS = [
   { symbol: "AAPL", weightBps: 2500 },
 ];
 
+async function sendBuffered(
+  estimateFn: () => Promise<bigint>,
+  sendFn: (overrides: { gasLimit: bigint }) => Promise<{ hash: string; wait: () => Promise<any> }>
+): Promise<{ hash: string; blockNumber: number }> {
+  const est = await estimateFn();
+  const gasLimit = (est * 130n + 99n) / 100n;
+  const tx = await sendFn({ gasLimit });
+  const receipt = await tx.wait();
+  if (!receipt) {
+    throw new Error(`Transaction ${tx.hash} returned null receipt`);
+  }
+  return receipt;
+}
+
 async function main() {
   const [deployer] = await ethers.getSigners();
   if (!deployer) {
@@ -59,8 +73,10 @@ async function main() {
   const keeperAddr = await keeper.getAddress();
 
   // 5. Wire keeper once on calculator (immutable after first call)
-  const setKeeperTx = await calculator.setKeeper(keeperAddr);
-  const setKeeperReceipt = await setKeeperTx.wait();
+  const setKeeperReceipt = await sendBuffered(
+    () => calculator.setKeeper.estimateGas(keeperAddr),
+    (ov) => calculator.setKeeper(keeperAddr, ov)
+  );
 
   // 6. Seed initial mock prices (8 decimals)
   const forge5Symbols = SEED_CONSTITUENTS.map((c) => c.symbol);
@@ -68,43 +84,75 @@ async function main() {
   const prices8 = SEED_CONSTITUENTS.map((c) => ethers.parseUnits(c.price, 8));
   const forge5WeightsBps = SEED_CONSTITUENTS.map((c) => c.weightBps);
 
-  const seedTx = await feed.setPrices(forge5SymbolsB32, prices8);
-  const seedReceipt = await seedTx.wait();
+  const seedReceipt = await sendBuffered(
+    () => feed.setPrices.estimateGas(forge5SymbolsB32, prices8),
+    (ov) => feed.setPrices(forge5SymbolsB32, prices8, ov)
+  );
 
   // 7. Create & initialize FORGE-5
-  const createForge5Tx = await registry.createIndex(
-    "FORGE-5",
-    forge5SymbolsB32,
-    forge5WeightsBps,
-    3600, // 1 hour rebalance interval
-    300, // 3.00% drift threshold
-    ethers.parseUnits("1000", 18) // baseLevel 1000.00 (18-dec)
+  const forge5BaseLevel = ethers.parseUnits("1000", 18); // baseLevel 1000.00 (18-dec)
+  const createForge5Receipt = await sendBuffered(
+    () =>
+      registry.createIndex.estimateGas(
+        "FORGE-5",
+        forge5SymbolsB32,
+        forge5WeightsBps,
+        3600, // 1 hour rebalance interval
+        300, // 3.00% drift threshold
+        forge5BaseLevel
+      ),
+    (ov) =>
+      registry.createIndex(
+        "FORGE-5",
+        forge5SymbolsB32,
+        forge5WeightsBps,
+        3600,
+        300,
+        forge5BaseLevel,
+        ov
+      )
   );
-  const createForge5Receipt = await createForge5Tx.wait();
   const forge5Id = Number(await registry.indexCount());
 
-  const initForge5Tx = await calculator.initialize(forge5Id);
-  const initForge5Receipt = await initForge5Tx.wait();
+  const initForge5Receipt = await sendBuffered(
+    () => calculator.initialize.estimateGas(forge5Id),
+    (ov) => calculator.initialize(forge5Id, ov)
+  );
   const forge5InitialLevel = await calculator.computeLevel(forge5Id);
 
   // 8. Create & initialize FORGE-3 (proves multi-index registry generality)
   const forge3Symbols = FORGE3_CONSTITUENTS.map((c) => c.symbol);
   const forge3SymbolsB32 = forge3Symbols.map((s) => ethers.encodeBytes32String(s));
   const forge3WeightsBps = FORGE3_CONSTITUENTS.map((c) => c.weightBps);
+  const forge3BaseLevel = ethers.parseUnits("500", 18); // baseLevel 500.00 (18-dec)
 
-  const createForge3Tx = await registry.createIndex(
-    "FORGE-3",
-    forge3SymbolsB32,
-    forge3WeightsBps,
-    86400, // 24 hour rebalance interval
-    500, // 5.00% drift threshold
-    ethers.parseUnits("500", 18) // baseLevel 500.00 (18-dec)
+  const createForge3Receipt = await sendBuffered(
+    () =>
+      registry.createIndex.estimateGas(
+        "FORGE-3",
+        forge3SymbolsB32,
+        forge3WeightsBps,
+        86400, // 24 hour rebalance interval
+        500, // 5.00% drift threshold
+        forge3BaseLevel
+      ),
+    (ov) =>
+      registry.createIndex(
+        "FORGE-3",
+        forge3SymbolsB32,
+        forge3WeightsBps,
+        86400,
+        500,
+        forge3BaseLevel,
+        ov
+      )
   );
-  const createForge3Receipt = await createForge3Tx.wait();
   const forge3Id = Number(await registry.indexCount());
 
-  const initForge3Tx = await calculator.initialize(forge3Id);
-  const initForge3Receipt = await initForge3Tx.wait();
+  const initForge3Receipt = await sendBuffered(
+    () => calculator.initialize.estimateGas(forge3Id),
+    (ov) => calculator.initialize(forge3Id, ov)
+  );
   const forge3InitialLevel = await calculator.computeLevel(forge3Id);
 
   // 9. Deploy IndexLevelConsumer example and record initial FORGE-5 checkpoint
@@ -113,8 +161,10 @@ async function main() {
   const consumerReceipt = await consumer.deploymentTransaction()!.wait();
   const consumerAddr = await consumer.getAddress();
 
-  const checkpointTx = await consumer.checkpoint(forge5Id);
-  const checkpointReceipt = await checkpointTx.wait();
+  const checkpointReceipt = await sendBuffered(
+    () => consumer.checkpoint.estimateGas(forge5Id),
+    (ov) => consumer.checkpoint(forge5Id, ov)
+  );
 
   const indexes = [
     {
