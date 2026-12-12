@@ -26,7 +26,7 @@ window.INDEXFORGE_CONFIG = {
   // Embedded snapshots matching post-demo Base Sepolia state (mock prices, testnet only)
   snapshots: {
       1: {
-          "capturedAt": "2026-12-12T03:02:24Z",
+          "capturedAt": "2026-12-12T03:07:27Z",
           "indexId": 1,
           "name": "FORGE-5",
           "baseLevel": "1000.00",
@@ -78,14 +78,14 @@ window.INDEXFORGE_CONFIG = {
           ],
           "rebalances": [
               {
-                  "timestamp": 1796886710,
-                  "trigger": "DRIFT",
-                  "levelBefore": "1082.502920",
-                  "levelAfter": "1082.502920",
-                  "diffWei": "512",
-                  "divisorBefore": "1.000000",
-                  "divisorAfter": "0.923785",
-                  "txHash": "0xeeb3c93300a54e812333ab986e7c123cf16f7fca330973602556cb152ef6c739"
+                  "timestamp": 1797037136,
+                  "trigger": "SCHEDULE",
+                  "levelBefore": "1322.999542",
+                  "levelAfter": "1322.999542",
+                  "diffWei": "2",
+                  "divisorBefore": "0.911392",
+                  "divisorAfter": "0.755858",
+                  "txHash": "0xc2c43ec4d4e5caa6d01df49d2da6bfa6399dca570d0901e69ead80aef2f7e017"
               },
               {
                   "timestamp": 1796890418,
@@ -98,14 +98,14 @@ window.INDEXFORGE_CONFIG = {
                   "txHash": "0x4da64c5871f9663ffcdbcef669ef683ab06ddedfbad683e6eb6d2f3dd62fe80c"
               },
               {
-                  "timestamp": 1797037136,
-                  "trigger": "SCHEDULE",
-                  "levelBefore": "1322.999542",
-                  "levelAfter": "1322.999542",
-                  "diffWei": "2",
-                  "divisorBefore": "0.911392",
-                  "divisorAfter": "0.755858",
-                  "txHash": "0xc2c43ec4d4e5caa6d01df49d2da6bfa6399dca570d0901e69ead80aef2f7e017"
+                  "timestamp": 1796886710,
+                  "trigger": "DRIFT",
+                  "levelBefore": "1082.502920",
+                  "levelAfter": "1082.502920",
+                  "diffWei": "512",
+                  "divisorBefore": "1.000000",
+                  "divisorAfter": "0.923785",
+                  "txHash": "0xeeb3c93300a54e812333ab986e7c123cf16f7fca330973602556cb152ef6c739"
               }
           ],
           "levelHistory": [
@@ -144,7 +144,7 @@ window.INDEXFORGE_CONFIG = {
           ]
       },
       2: {
-          "capturedAt": "2026-12-12T03:02:24Z",
+          "capturedAt": "2026-12-12T03:07:27Z",
           "indexId": 2,
           "name": "FORGE-3",
           "baseLevel": "500.00",
