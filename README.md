@@ -101,7 +101,10 @@ flowchart LR
 | Create `FORGE-5` (`indexId = 1`) | [`0x4d95d2ec2039…74b43bb`](https://sepolia.basescan.org/tx/0x4d95d2ec2039c145a5e1c45c6892fbf6ea07ac26c9ac55c3df2bc4aaa74b43bb) | `69824141` |
 | Create `FORGE-3` (`indexId = 2`) | [`0x7c9e9e4bb756…f4626ed`](https://sepolia.basescan.org/tx/0x7c9e9e4bb756984048878b93adf19eddf1748b44eca1a52e71f296b21f4626ed) | `69824150` |
 | Initial `IndexLevelConsumer` checkpoint | [`0x6e948461ad98…3e4fdecd`](https://sepolia.basescan.org/tx/0x6e948461ad98c0364e37894bfec63c9aa0ed9db57c7154acc6b7ad363e4fdecd) | `69824165` |
-| Rebalance tx | Rebalance tx: see BUILD-STATUS.md | — |
+| Rebalance #1 (DRIFT trigger, level continuity Δ=512 wei) | [`0xeeb3c93300a5…c739`](https://sepolia.basescan.org/tx/0xeeb3c93300a54e812333ab986e7c123cf16f7fca330973602556cb152ef6c739) | — |
+| Rebalance #2 (SCHEDULE trigger, Δ=1193 wei) | [`0x4da64c5871f9…80c`](https://sepolia.basescan.org/tx/0x4da64c5871f9663ffcdbcef669ef683ab06ddedfbad683e6eb6d2f3dd62fe80c) | — |
+| Rebalance #3 (SCHEDULE trigger, Δ=2 wei, divisor 0.911392 → 0.755858) | [`0xc2c43ec4d4e5…017`](https://sepolia.basescan.org/tx/0xc2c43ec4d4e5caa6d01df49d2da6bfa6399dca570d0901e69ead80aef2f7e017) | — |
+| `IndexLevelConsumer` checkpoint (post-rebalance #3) | [`0xbb6a1d78d794…538`](https://sepolia.basescan.org/tx/0xbb6a1d78d794d9dbfa0e1d64f10c83f9b0d521c4f7b1b246c5b0bb304eddd538) | — |
 
 ### Demo Indexes Registered on Deployment
 
